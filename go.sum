@@ -1,5 +1,5 @@
-github.com/djylb/lifecycle v0.0.0-20261129050627-cab0bb83838f h1:/rIn2qgmV/08cJdJuz7fMooUi6r1FwAg/rlzNQMg5JI=
-github.com/djylb/lifecycle v0.0.0-20261129050627-cab0bb83838f/go.mod h1:nQMGQ9zWU4IpWYQTQNsIwRpua0IkMiYBlxOjjwI3ITI=
+github.com/djylb/lifecycle v0.0.0-20261129073351-ea35518c67ed h1:7ap6m6KafD3ATMu3XzxGQQ3XLzRcAShVhYrYi7mdShc=
+github.com/djylb/lifecycle v0.0.0-20261129073351-ea35518c67ed/go.mod h1:nQMGQ9zWU4IpWYQTQNsIwRpua0IkMiYBlxOjjwI3ITI=
 github.com/djylb/netx v0.0.0-20261129104620-c4839f3f138e h1:fiFccJVTA9NUq9yW+t7eseLgZyfrBBK/4aFH0ZukD7c=
 github.com/djylb/netx v0.0.0-20261129104620-c4839f3f138e/go.mod h1:c9pNB/e8AxfdHreZxh05WeRJTQqck25+y5eYrAQm3Tk=
 github.com/djylb/timeshim v0.0.0-20261129010139-fb420a78a208 h1:VRHupVE4bEfCcKuNoNI+Y0jz44jQ9e3R4DSuXSNUCsE=
