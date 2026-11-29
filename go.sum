@@ -1,6 +1,6 @@
 github.com/djylb/lifecycle v0.0.0-20261129025253-384711f57b41 h1:FcjvCQ3KvIXECqWQxxkzCGBoRiMWshZ/Ij1L7atrj7Y=
 github.com/djylb/lifecycle v0.0.0-20261129025253-384711f57b41/go.mod h1:nQMGQ9zWU4IpWYQTQNsIwRpua0IkMiYBlxOjjwI3ITI=
-github.com/djylb/netx v0.0.0-20261128125011-ebb3cf26ab7e h1:dr3CWd5PbUV12/FJKR0v+jMXGfKyYP8kKeXiX7nvsfE=
-github.com/djylb/netx v0.0.0-20261128125011-ebb3cf26ab7e/go.mod h1:HYNMQTCa8+UoLI8k0AgsRg0vYxDekjFk6rSVbQzCJV0=
+github.com/djylb/netx v0.0.0-20261129033612-0cd85a2e3998 h1:WQLJx95IOxUJ2Rtz7idqKjgvE7bnA6MZLTxaZ8iOSKY=
+github.com/djylb/netx v0.0.0-20261129033612-0cd85a2e3998/go.mod h1:zoBWczDx9c+WBlYpW/DyefRlhJ2DY/AUtUHeHEYSVqk=
 github.com/djylb/timeshim v0.0.0-20261129010139-fb420a78a208 h1:VRHupVE4bEfCcKuNoNI+Y0jz44jQ9e3R4DSuXSNUCsE=
 github.com/djylb/timeshim v0.0.0-20261129010139-fb420a78a208/go.mod h1:btb4BaMuOhpcFZzNgd0ZiXt621fpdKjgi6uClfmtZek=
