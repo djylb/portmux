@@ -707,9 +707,6 @@ func (h hijackRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return conn, rw, err
 }
 
-// closeNotifier is the legacy notification method exposed by some HTTP servers.
-type closeNotifier interface{ CloseNotify() <-chan bool }
-
 type readFromRecorder struct{ *recorder }
 
 func (w readFromRecorder) ReadFrom(src io.Reader) (int64, error) {
@@ -719,16 +716,6 @@ func (w readFromRecorder) ReadFrom(src io.Reader) (int64, error) {
 	}
 	w.written += n
 	return n, err
-}
-
-type notifyRecorder struct {
-	*recorder
-	closeNotifier
-}
-
-type readNotifyRecorder struct {
-	readFromRecorder
-	closeNotifier
 }
 
 type flushHijack struct {
@@ -744,7 +731,6 @@ func (w *recorder) writer() http.ResponseWriter {
 		flush = 1 << iota
 		hijack
 		push
-		notify
 		readFrom
 	)
 	var methods int
@@ -757,10 +743,6 @@ func (w *recorder) writer() http.ResponseWriter {
 	p, ok := w.ResponseWriter.(http.Pusher)
 	if ok {
 		methods |= push
-	}
-	c, ok := w.ResponseWriter.(closeNotifier)
-	if ok {
-		methods |= notify
 	}
 	if _, ok := w.ResponseWriter.(io.ReaderFrom); ok {
 		methods |= readFrom
@@ -804,46 +786,6 @@ func (w *recorder) writer() http.ResponseWriter {
 			flushHijack
 			http.Pusher
 		}{w, flushHijack{flushRecorder{w}, hijackRecorder{w}}, p}
-	case notify:
-		return notifyRecorder{w, c}
-	case flush | notify:
-		return struct {
-			notifyRecorder
-			flushRecorder
-		}{notifyRecorder{w, c}, flushRecorder{w}}
-	case hijack | notify:
-		return struct {
-			notifyRecorder
-			hijackRecorder
-		}{notifyRecorder{w, c}, hijackRecorder{w}}
-	case flush | hijack | notify:
-		return struct {
-			notifyRecorder
-			flushHijack
-		}{notifyRecorder{w, c}, flushHijack{flushRecorder{w}, hijackRecorder{w}}}
-	case push | notify:
-		return struct {
-			notifyRecorder
-			http.Pusher
-		}{notifyRecorder{w, c}, p}
-	case flush | push | notify:
-		return struct {
-			notifyRecorder
-			flushRecorder
-			http.Pusher
-		}{notifyRecorder{w, c}, flushRecorder{w}, p}
-	case hijack | push | notify:
-		return struct {
-			notifyRecorder
-			hijackRecorder
-			http.Pusher
-		}{notifyRecorder{w, c}, hijackRecorder{w}, p}
-	case flush | hijack | push | notify:
-		return struct {
-			notifyRecorder
-			flushHijack
-			http.Pusher
-		}{notifyRecorder{w, c}, flushHijack{flushRecorder{w}, hijackRecorder{w}}, p}
 	case readFrom:
 		return readFromRecorder{w}
 	case flush | readFrom:
@@ -884,46 +826,6 @@ func (w *recorder) writer() http.ResponseWriter {
 			flushHijack
 			http.Pusher
 		}{readFromRecorder{w}, flushHijack{flushRecorder{w}, hijackRecorder{w}}, p}
-	case notify | readFrom:
-		return readNotifyRecorder{readFromRecorder{w}, c}
-	case flush | notify | readFrom:
-		return struct {
-			readNotifyRecorder
-			flushRecorder
-		}{readNotifyRecorder{readFromRecorder{w}, c}, flushRecorder{w}}
-	case hijack | notify | readFrom:
-		return struct {
-			readNotifyRecorder
-			hijackRecorder
-		}{readNotifyRecorder{readFromRecorder{w}, c}, hijackRecorder{w}}
-	case flush | hijack | notify | readFrom:
-		return struct {
-			readNotifyRecorder
-			flushHijack
-		}{readNotifyRecorder{readFromRecorder{w}, c}, flushHijack{flushRecorder{w}, hijackRecorder{w}}}
-	case push | notify | readFrom:
-		return struct {
-			readNotifyRecorder
-			http.Pusher
-		}{readNotifyRecorder{readFromRecorder{w}, c}, p}
-	case flush | push | notify | readFrom:
-		return struct {
-			readNotifyRecorder
-			flushRecorder
-			http.Pusher
-		}{readNotifyRecorder{readFromRecorder{w}, c}, flushRecorder{w}, p}
-	case hijack | push | notify | readFrom:
-		return struct {
-			readNotifyRecorder
-			hijackRecorder
-			http.Pusher
-		}{readNotifyRecorder{readFromRecorder{w}, c}, hijackRecorder{w}, p}
-	case flush | hijack | push | notify | readFrom:
-		return struct {
-			readNotifyRecorder
-			flushHijack
-			http.Pusher
-		}{readNotifyRecorder{readFromRecorder{w}, c}, flushHijack{flushRecorder{w}, hijackRecorder{w}}, p}
 	default:
 		return w
 	}

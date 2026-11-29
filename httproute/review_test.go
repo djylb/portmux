@@ -353,14 +353,12 @@ func TestMixedCaseOverlap(t *testing.T) {
 	}
 }
 
-type notifyCopyWriter struct {
+type copyWriter struct {
 	*httptest.ResponseRecorder
-	notify chan bool
 	copied bool
 }
 
-func (w *notifyCopyWriter) CloseNotify() <-chan bool { return w.notify }
-func (w *notifyCopyWriter) ReadFrom(src io.Reader) (int64, error) {
+func (w *copyWriter) ReadFrom(src io.Reader) (int64, error) {
 	w.copied = true
 	return io.Copy(w.ResponseRecorder, src)
 }
@@ -373,13 +371,9 @@ func TestWrapWriterCapabilities(t *testing.T) {
 			opts.Observer = func(e Event) { event = e }
 		}
 		r := New(opts)
-		raw := &notifyCopyWriter{ResponseRecorder: httptest.NewRecorder(), notify: make(chan bool)}
+		raw := &copyWriter{ResponseRecorder: httptest.NewRecorder()}
 		tab, err := Build(Config{Routes: []Route{{Respond: okRespond, Wrap: func(http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				n, ok := w.(closeNotifier)
-				if !ok || n.CloseNotify() != raw.notify {
-					t.Fatal("lost close notification")
-				}
 				rf, ok := w.(io.ReaderFrom)
 				if !ok {
 					t.Fatal("lost ReaderFrom")
