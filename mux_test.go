@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/djylb/netx/proxyproto"
@@ -472,6 +473,55 @@ type temporaryError struct{}
 func (temporaryError) Error() string   { return "temporary accept failure" }
 func (temporaryError) Temporary() bool { return true }
 func (temporaryError) Timeout() bool   { return false }
+
+type acceptListener struct {
+	accept func() (net.Conn, error)
+}
+
+func (l acceptListener) Accept() (net.Conn, error) { return l.accept() }
+func (acceptListener) Addr() net.Addr              { return &net.TCPAddr{} }
+func (acceptListener) Close() error                { return nil }
+
+func TestAcceptRetrySchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := New()
+		defer func() {
+			if err := m.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		stop := errors.New("accept stopped")
+		last := time.Now()
+		var waits []time.Duration
+		ln := acceptListener{accept: func() (net.Conn, error) {
+			now := time.Now()
+			waits = append(waits, now.Sub(last))
+			last = now
+			switch len(waits) {
+			case 11:
+				a, b := net.Pipe()
+				_ = b.Close()
+				return a, nil
+			case 13:
+				return nil, stop
+			default:
+				return nil, temporaryError{}
+			}
+		}}
+		if err := m.Serve(ln); !errors.Is(err, stop) {
+			t.Fatal(err)
+		}
+		want := []int{0, 5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000, 0, 5}
+		if len(waits) != len(want) {
+			t.Fatalf("accept intervals %v, want %v ms", waits, want)
+		}
+		for i, ms := range want {
+			if waits[i] != time.Duration(ms)*time.Millisecond {
+				t.Fatalf("accept intervals %v, want %v ms", waits, want)
+			}
+		}
+	})
+}
 
 func TestTemporaryAcceptErrorsAreRetried(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/djylb/lifecycle/backoff"
 	"github.com/djylb/netx/proxyproto"
 )
 
@@ -214,7 +215,7 @@ func (m *Mux) serve(entry string, ln net.Listener) error {
 	defer m.serving.Done()
 	defer m.removeListener(l, ln)
 
-	var delay time.Duration
+	retry := backoff.New(backoff.Config{Initial: 5 * time.Millisecond, Max: time.Second}, nil)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -224,7 +225,7 @@ func (m *Mux) serve(entry string, ln net.Listener) error {
 			if !isTemporary(err) {
 				return err
 			}
-			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			delay := retry.Next()
 			m.observe(Event{Entry: entry, Err: err})
 			t := time.NewTimer(delay)
 			select {
@@ -235,7 +236,7 @@ func (m *Mux) serve(entry string, ln net.Listener) error {
 			}
 			continue
 		}
-		delay = 0
+		retry.Reset()
 		// Numbered in accept order, which the clock may not tell apart.
 		seq := m.accepts.Add(1)
 		stripe := uint8(seq % counterStripes)
