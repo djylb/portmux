@@ -69,7 +69,7 @@ func ExampleProxy_pick() {
 		}},
 		Routes: []httproute.Route{{Proxy: &httproute.Proxy{
 			Upstream: "group",
-			Pick: func(r *http.Request) (string, error) {
+			Pick: func(r *http.Request, _ []httproute.Attempt) (string, error) {
 				if c, err := r.Cookie("backend"); err == nil && backends[c.Value] != "" {
 					return c.Value, nil
 				}

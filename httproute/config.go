@@ -157,15 +157,23 @@ type HTTPSRedirect struct {
 type Proxy struct {
 	// Upstream names one of Config.Upstreams.
 	Upstream string
-	// Pick, if set, chooses a backend of the upstream for each request,
-	// such as one member of a group with sticky sessions. It returns a
-	// key that names the backend: the upstream keeps connections apart
-	// by key and reuses them for requests of the same key, and its Dial
-	// gets the key in DialInfo.Key; "" is the upstream's connections
-	// without a key. Return a *StatusError to answer with its status,
-	// such as 503 when no backend is up; other errors answer 502. It
-	// runs before the request is sent and must not block for long.
-	Pick func(r *http.Request) (key string, err error)
+	// Pick, if set, chooses a backend of the upstream for each attempt
+	// of a request, such as one member of a group with sticky sessions.
+	// It returns a key that names the backend: the upstream keeps
+	// connections apart by key and reuses them for requests of the same
+	// key, and its Dial gets the key in DialInfo.Key; "" is the
+	// upstream's connections without a key. failed is nil for the first
+	// attempt; for a retry (see Retry) it lists the attempts that failed,
+	// oldest first, and Pick should choose a backend none of them used.
+	// On the first attempt, return a *StatusError to answer with its
+	// status, such as 503 when no backend is up; other errors answer
+	// 502. On a retry, an error ends the retries and the last attempt's
+	// error answers. r is the client's request; Pick must not keep
+	// failed, nor block for long.
+	Pick func(r *http.Request, failed []Attempt) (key string, err error)
+	// Retry, if set, sends a request again when an attempt fails before
+	// any of its response reached the client. Nil never retries.
+	Retry *Retry
 	// PathTemplate, if set, is the path to send instead of the
 	// client's, such as "/users/${match_1}" for a PathRegexp route; the
 	// query goes on as it was. It is expanded decoded and escaped as a
@@ -189,6 +197,46 @@ type Proxy struct {
 	// InterceptErrors replaces the body of a backend response with status
 	// 400 or above by the error page for its status, when there is one.
 	InterceptErrors bool
+}
+
+// Retry says when a Proxy sends a failed request again, to the backend
+// that Proxy.Pick chooses next. Without Pick the retry goes to the
+// upstream again, on any connection of its pool, which reaches another
+// backend only if its Dial chooses one.
+//
+// An attempt is retried only when it failed without a response: the
+// backend's response, even a 1xx one, was not passed to the client, and
+// the client is still waiting. An attempt that got no connection never
+// reached a backend and is retried for any method. One that got a
+// connection may have, and is retried only for the idempotent methods of
+// RFC 9110 (GET, HEAD, OPTIONS, TRACE, PUT and DELETE) or for a request
+// with an Idempotency-Key or X-Idempotency-Key field, as http.Transport
+// decides. A *StatusError from Upstream.Dial is an answer, not a failure,
+// and is never retried. A body is sent again only while what was read of
+// it fits MaxBodyBytes.
+//
+// Within an attempt, http.Transport may itself send an idempotent request
+// once more on a new connection to the same backend when a reused idle
+// connection fails; that stays one attempt.
+type Retry struct {
+	// Attempts is the most attempts of a request, the first included;
+	// 0 means 2.
+	Attempts int
+	// MaxBodyBytes is the most request body bytes kept to send again,
+	// read as they are sent, never ahead. 0 keeps none: a request with a
+	// body is retried only before any of it was sent.
+	MaxBodyBytes int64
+}
+
+// Attempt is a failed attempt of a request, for Proxy.Pick.
+type Attempt struct {
+	// Key is what Pick returned for the attempt.
+	Key string
+	// Err is why it failed.
+	Err error
+	// Sent reports that the attempt got a connection, so that the
+	// backend may have received the request.
+	Sent bool
 }
 
 // Redirect answers with a redirect to the expansion of To.
@@ -301,7 +349,7 @@ type DialFunc func(ctx context.Context, d DialInfo) (net.Conn, error)
 // DialInfo describes the request that needs a new backend connection.
 type DialInfo struct {
 	Upstream string
-	// Key is what Proxy.Pick returned for the request, else "".
+	// Key is what Proxy.Pick returned for the attempt, else "".
 	Key string
 	// Addr is Upstream.Addr.
 	Addr  string

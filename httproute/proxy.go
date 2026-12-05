@@ -55,7 +55,7 @@ func (proxyHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		rs.outPath = p
 	}
 	if pick := rs.route.proxy.Pick; pick != nil {
-		key, err := pick(req)
+		key, err := pick(req, nil)
 		if err != nil {
 			rs.err = err
 			writeError(w, req, rs, statusOf(err))
@@ -66,6 +66,10 @@ func (proxyHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			rs.keyed = rs.transport.acquire(key)
 			defer rs.transport.releaseRequest(rs.keyed)
 		}
+	}
+	if rs.route.proxy.Retry != nil {
+		rs.in = req
+		defer rs.releaseRetry()
 	}
 	filterUpgrade(req, rs.route)
 	if req.Method == http.MethodConnect {
@@ -226,14 +230,17 @@ func (roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if rs == nil || rs.transport == nil {
 		return nil, errNoUpstream
 	}
+	if r := rs.route.proxy.Retry; r != nil && rs.in != nil {
+		return rs.retry(req, r)
+	}
 	return rs.roundTrip(req)
 }
 
-// roundTrip sends req with the transports of the request's Pick key, or
+// roundTrip sends req with the transports of its attempt's Pick key, or
 // with the upstream's own without one.
 func (rs *reqState) roundTrip(req *http.Request) (*http.Response, error) {
-	if rs.keyed != nil {
-		return rs.keyed.RoundTrip(req)
+	if _, keyed := rs.attemptOf(req.Context()); keyed != nil {
+		return keyed.RoundTrip(req)
 	}
 	return rs.transport.RoundTrip(req)
 }
@@ -577,10 +584,11 @@ func connect(ctx context.Context, addr string, alpn []string) (result net.Conn, 
 		return nil, err
 	}
 	rs.transport.open.Add(1)
-	if rs.keyed != nil {
-		rs.transport.hold(rs.keyed)
+	_, keyed := rs.attemptOf(ctx)
+	if keyed != nil {
+		rs.transport.hold(keyed)
 	}
-	c = &countedConn{Conn: c, pool: rs.transport, keyed: rs.keyed}
+	c = &countedConn{Conn: c, pool: rs.transport, keyed: keyed}
 	if up.ProxyProtocol != 0 {
 		if err := sendProxyHeader(ctx, c, proxyproto.Version(up.ProxyProtocol), rs); err != nil {
 			_ = c.Close()
@@ -736,9 +744,10 @@ func callDial(ctx context.Context, up *upstream, rs *reqState) (c net.Conn, err 
 			c, err = nil, fmt.Errorf("%w: upstream %q: %w", errDialPanic, up.Name, portmux.NewPanicError(p))
 		}
 	}()
+	key, _ := rs.attemptOf(ctx)
 	c, err = up.Dial(ctx, DialInfo{
 		Upstream: up.Name,
-		Key:      rs.key,
+		Key:      key,
 		Addr:     up.Addr,
 		Route:    rs.route.name,
 		Host:     rs.host.String(),

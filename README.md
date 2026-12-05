@@ -751,6 +751,15 @@ routes that one before them hides entirely.
   memory only while it has connections; above `Upstream.MaxKeys` (1024)
   the idle connections of the least recently used key are closed. A
   `*StatusError` from `Pick` sets the status as from a `DialFunc`.
+- `Proxy.Retry` sends a request again when an attempt fails before any of
+  its response reached the client, up to `Retry.Attempts` (2) attempts.
+  `Pick` gets the failed attempts and chooses the next backend, one they
+  did not use; without `Pick` the retry goes to the upstream again, on
+  any connection of its pool. An attempt that got no connection is retried for any method;
+  one that did only for idempotent methods or with an `Idempotency-Key`
+  field. A body goes again only while what was sent of it fits
+  `Retry.MaxBodyBytes` (0: none), kept as it is sent, never read ahead.
+  A `*StatusError` from `Dial` is final.
 - Header rules, redirect targets, `Proxy.PathTemplate` and the `${...}` of
   error pages are `httprewrite` variables, its own and those of `Vars`:
   `route`, `route_path`, `path_rest`, `match_1` to `match_9` (the groups

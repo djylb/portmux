@@ -35,7 +35,7 @@ func TestProxyPick(t *testing.T) {
 		var dl net.Dialer
 		return dl.DialContext(ctx, "tcp", addrs[d.Key])
 	}}
-	pick := func(r *http.Request) (string, error) {
+	pick := func(r *http.Request, _ []Attempt) (string, error) {
 		switch k := r.URL.Query().Get("to"); k {
 		case "a", "b":
 			return k, nil
@@ -114,7 +114,7 @@ func TestPickServerName(t *testing.T) {
 	checkLeaks(t)
 	srv, roots, names := tlsBackend(t, false, echo)
 	addr := srv.Listener.Addr().String()
-	pick := func(*http.Request) (string, error) { return "k", nil }
+	pick := func(*http.Request, []Attempt) (string, error) { return "k", nil }
 	_, base := startRouter(t, Options{}, Config{
 		Upstreams: []Upstream{{Name: "ip", Addr: addr, TLS: &tls.Config{RootCAs: roots}}},
 		Routes:    []Route{{Proxy: &Proxy{Upstream: "ip", Pick: pick}}},
@@ -164,7 +164,7 @@ func TestPickKeysRecycled(t *testing.T) {
 		var dl net.Dialer
 		return dl.DialContext(ctx, "tcp", srv.Listener.Addr().String())
 	}}
-	pick := func(r *http.Request) (string, error) { return r.URL.Query().Get("k"), nil }
+	pick := func(r *http.Request, _ []Attempt) (string, error) { return r.URL.Query().Get("k"), nil }
 	r, base := startRouter(t, Options{}, Config{
 		Upstreams: []Upstream{up},
 		Routes:    []Route{{Proxy: &Proxy{Upstream: "u", Pick: pick}}},
@@ -210,7 +210,7 @@ func TestPickConcurrent(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	up := Upstream{Name: "u", MaxKeys: 4, Addr: srv.Listener.Addr().String()}
-	pick := func(r *http.Request) (string, error) { return r.URL.Query().Get("k"), nil }
+	pick := func(r *http.Request, _ []Attempt) (string, error) { return r.URL.Query().Get("k"), nil }
 	r, base := startRouter(t, Options{}, Config{
 		Upstreams: []Upstream{up},
 		Routes:    []Route{{Proxy: &Proxy{Upstream: "u", Pick: pick}}},

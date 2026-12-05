@@ -138,9 +138,11 @@ type reqState struct {
 	outPath   string // a Proxy's expanded PathTemplate
 	inboundID string // X-Request-Id of a trusted proxy
 	transport *pool
-	up        *upstream // the route's upstream, or nil
-	key       string    // of the Proxy's Pick
-	keyed     *keyPool  // the transports of key, nil without one
+	up        *upstream     // the route's upstream, or nil
+	key       string        // of the Proxy's Pick, for the first attempt
+	keyed     *keyPool      // the transports of key, nil without one
+	in        *http.Request // the client's request, with a Proxy's Retry
+	retried   []*keyPool    // the transports of the retries' keys
 	host      hostmatch.Name
 	path      string
 	protocol  string // the protocol token of an extended CONNECT

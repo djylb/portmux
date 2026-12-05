@@ -673,6 +673,9 @@ func (cm *common) compile(r *Route, upstreams *pmap.Builder[upstreamEntry]) (com
 		if p.ReplacePath != "" && (p.PathTemplate != nil || rt.re != nil) {
 			return nil, invalid("ReplacePath with PathTemplate or PathRegexp")
 		}
+		if r := p.Retry; r != nil && (r.Attempts < 0 || r.MaxBodyBytes < 0) {
+			return nil, invalid("negative Retry.Attempts or Retry.MaxBodyBytes")
+		}
 		rt.upstream, rt.proxy = p.Upstream, p
 		rt.rewriter = &httprewrite.Rewriter{
 			Request:   r.RequestHeaders,
