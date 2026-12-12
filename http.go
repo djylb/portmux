@@ -28,7 +28,7 @@ type httpMatcher []HTTPFilter
 
 func (h httpMatcher) Match(in *Input) Result {
 	req, res := in.HTTPRequest()
-	return allFilters(h, req, res)
+	return requestFilters(in, h, req, res)
 }
 
 func (h httpMatcher) String() string { return call("HTTP1", h, describe[HTTPFilter]) }
@@ -47,6 +47,28 @@ type hostFilter struct {
 
 func (f hostFilter) Match(r *httphead.RoutedRequest) bool {
 	return f.hosts.MatchName(hostmatch.NormalizeHost(r.Host))
+}
+
+// requestFilters is allFilters for the filters of HTTP1 and HTTP2, with
+// the Host filters among them matching the host that in normalized once
+// for the request, so that evaluating many routes allocates no name per
+// route. Host filters nested in AnyOf or NoneOf normalize it themselves.
+func requestFilters(in *Input, filters []HTTPFilter, req *httphead.RoutedRequest, res Result) Result {
+	if res != Match {
+		return res
+	}
+	for _, f := range filters {
+		var ok bool
+		if hf, isHost := f.(hostFilter); isHost {
+			ok = hf.hosts.MatchName(in.requestHost(req))
+		} else {
+			ok = f.Match(req)
+		}
+		if !ok {
+			return NoMatch
+		}
+	}
+	return Match
 }
 func (f hostFilter) String() string { return call("Host", f.hosts.Patterns(), quote) }
 
@@ -259,7 +281,7 @@ type http2Matcher []HTTPFilter
 
 func (h http2Matcher) Match(in *Input) Result {
 	req, res := in.HTTP2Request()
-	return allFilters(h, req, res)
+	return requestFilters(in, h, req, res)
 }
 
 func (h http2Matcher) String() string { return call("HTTP2", h, describe[HTTPFilter]) }

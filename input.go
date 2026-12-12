@@ -30,6 +30,10 @@ type Input struct {
 	http  httphead.Scanner
 	req2  *httphead.RoutedRequest
 	h2    httphead.HTTP2Scanner
+	// hosts are the normalized hosts of req and req2, made on first use:
+	// every route that asks for the host of a request gets it from here
+	// instead of normalizing, and so allocating, it again.
+	hosts [2]requestHost
 
 	// values are the ones of SetValue, in the order set.
 	values valueList
@@ -304,4 +308,30 @@ func (in *Input) RDPCookie() (string, Result) {
 		return "", NoMatch
 	}
 	return cookie, res
+}
+
+// requestHost is the normalized host of a parsed request.
+type requestHost struct {
+	req  *httphead.RoutedRequest
+	name hostmatch.Name
+}
+
+// requestHost returns hostmatch.NormalizeHost(req.Host) for req, the
+// request of HTTPRequest or HTTP2Request, normalizing it once per request.
+// It assumes, as the scans guarantee, that a parsed request is not changed
+// afterwards; other requests are normalized on every call.
+func (in *Input) requestHost(req *httphead.RoutedRequest) hostmatch.Name {
+	var h *requestHost
+	switch req {
+	case in.req:
+		h = &in.hosts[0]
+	case in.req2:
+		h = &in.hosts[1]
+	default:
+		return hostmatch.NormalizeHost(req.Host)
+	}
+	if h.req != req {
+		h.req, h.name = req, hostmatch.NormalizeHost(req.Host)
+	}
+	return h.name
 }

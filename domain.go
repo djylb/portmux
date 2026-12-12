@@ -55,11 +55,11 @@ func (in *Input) requestedName() (hostmatch.Name, Result) {
 	}
 	req, httpRes := in.HTTPRequest()
 	if httpRes == Match && req != nil {
-		return hostmatch.NormalizeHost(req.Host), Match
+		return in.requestHost(req), Match
 	}
 	req, h2Res := in.HTTP2Request()
 	if h2Res == Match && req != nil {
-		return hostmatch.NormalizeHost(req.Host), Match
+		return in.requestHost(req), Match
 	}
 	if tlsRes == NeedMore || httpRes == NeedMore || h2Res == NeedMore {
 		return hostmatch.Name{}, NeedMore
