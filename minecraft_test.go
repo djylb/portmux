@@ -11,10 +11,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/djylb/netx/httphead"
 	"github.com/djylb/netx/proxyproto"
 	"github.com/djylb/portmux/hostmatch"
-	"github.com/djylb/portmux/internal/testutil"
 )
 
 // Java Edition protocol, Handshake and Server List Ping. The status
@@ -138,35 +136,6 @@ func TestMinecraftReplay(t *testing.T) {
 	b, err := io.ReadAll(io.LimitReader(c, int64(len(mcStatus))))
 	if err != nil || !bytes.Equal(b, mcStatus) || c.MinecraftHandshake().ServerName != "play" || c.RequestedName() != "play" {
 		t.Fatalf("replay: %x %v", b, err)
-	}
-}
-
-func TestMinecraftShared(t *testing.T) {
-	for _, tc := range []struct {
-		m      Matcher
-		data   string
-		reject int
-	}{
-		{TLS(), string(testutil.HelloRecord(nil)), 2},
-		{HTTP1(), string(benchRequest), 2},
-		{HTTP2(), httphead.HTTP2Preface, 2},
-		{HTTP2Preface(), httphead.HTTP2Preface, 2},
-		{SSH(), "SSH-", 2},
-		{SOCKS4(), "\x04\x01", 1},
-		{SOCKS5(), "\x05\x01\x00", 1},
-		{PostgreSQL(), string(pgMessage(pgSSLRequest, "")), 1},
-		{MQTT(), "\x10\x10\x00\x04MQTT\x04", 2},
-		{OpenVPN(), "\x00\x0e\x38", 1},
-		{XMPP(), "<stream:stream", 2},
-		{RDP(), "\x03\x00\x00\x0b\x06\xe0\x00\x00\x00\x00\x00", 1},
-		{DNS(), "\x00\x1d", 1},
-	} {
-		matchAll(t, Minecraft(), []byte(tc.data), tc.reject, NoMatch)
-		in := NewInput(nil, nil)
-		in.SetBytes(mcStatus, false)
-		if got := tc.m.Match(in); got != NoMatch {
-			t.Errorf("%s: %v", describe(tc.m), got)
-		}
 	}
 }
 

@@ -141,7 +141,7 @@ func TestXMPP(t *testing.T) {
 	}
 	for _, attrs := range []string{" xmlns='jabber:client'", " a='unterminated", " a='<'", " a='&unknown;'", " a='&#0;'", " a='&#xd800;'", " a='&#x110000;'", " a='x' a='y'", " xmlns:xmlns='bad'", " q:id='v'", " xmlns:a='urn:x' xmlns:b='urn:x' a:v='1' b:v='2'"} {
 		msg := strings.TrimSuffix(client, ">") + attrs + ">"
-		if got := matchXMPP([]byte(msg)); got == Match {
+		if _, got := matchXMPP([]byte(msg)); got == Match {
 			t.Fatal(attrs)
 		}
 	}

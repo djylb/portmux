@@ -14,8 +14,8 @@ import (
 // before deciding how to serve it.
 //
 // Peek returns c wrapped in a Conn that replays the bytes read and carries
-// what was parsed: the ClientHello, Minecraft handshake, HTTP request head
-// and PROXY header. The Conn is returned whatever the outcome, and Peek never closes c,
+// the parsed protocol head, requested name and PROXY header. The Conn is
+// returned whatever the outcome, and Peek never closes c,
 // so the caller can still serve the connection or close the Conn. The error
 // is nil when m matched, ErrNoMatch when it ruled the connection out, and
 // otherwise what stopped reading, such as ErrSniffTimeout or io.EOF.

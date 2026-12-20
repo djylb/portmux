@@ -163,17 +163,64 @@ func copyHalf(dst halfConn, src net.Conn) {
 
 ## Matchers
 
+### Client openings
+
+Each protocol matcher looks at bytes the client sends first. The last
+column shows where a reply from the server limits what can be routed.
+
+| Matcher | What must arrive | Requested name | When a server reply matters |
+|---|---|---|---|
+| `TLS(...)` | ClientHello, possibly across records | SNI | Application data follows the handshake |
+| `HTTP1(...)` | First HTTP/1.x request head | Host or request authority | Client sends the head first |
+| `HTTP2Preface()` | Cleartext HTTP/2 preface | None | Use for clients waiting for SETTINGS |
+| `HTTP2(...)` | Preface, SETTINGS and first request headers | Authority or Host | Requires headers before server SETTINGS |
+| `HTTP2(GRPC())` | HTTP/2 POST with one native gRPC content type | Same as HTTP/2 | Same SETTINGS limitation |
+| `Minecraft(...)` | Java handshake or legacy list ping | Server name when present | Old short pings wait for a reply |
+| `XMPP()` | XML stream opening tag with validated namespaces | Unqualified `to` domain, XML references decoded | Features and STARTTLS follow |
+| `RTSP()` | Complete RTSP/1.0 or RTSP/2.0 request line | Absolute URI host | `OPTIONS *` may wait for a reply without giving a name |
+| `RESP()` | Complete Redis command array of bulk strings | None | Client sends the array first |
+| `AMQP()` | Eight-byte 0-9-1 or 1.0 header, including 1.0 TLS and SASL negotiation | None | The virtual host comes after negotiation |
+| `STOMP()` | CONNECT or STOMP through NUL with a host and an offer of 1.1 or 1.2 | Virtual host only if it is a host name | Client sends the frame first |
+| `Git()` | Initial git:// service pkt-line | Optional host parameter | Server advertises refs or capabilities afterwards |
+| `OPCUA()` | OPC UA TCP HEL with an opc.tcp endpoint URL | Endpoint host | Client waits for ACK |
+| `SSH()` | Client identification prefix | None | Some clients wait for the server banner |
+| `SOCKS4()`, `SOCKS5()` | SOCKS4/4a request or SOCKS5 greeting | None | SOCKS5 waits for method selection |
+| `PostgreSQL()` | Startup, cancel or encryption request header | None | Encryption requests need a reply before startup |
+| `MQTT()`, `RDP()` | MQTT CONNECT protocol and level or X.224 request header | None | Client starts negotiation |
+| `OpenVPN()`, `DNS()` | TCP reset packet header or TCP query header | None | Client sends the opening packet first |
+
+`Domain()` accepts any nonempty requested name. `Domain(patterns...)`,
+`ResolveDomain` and `ResolveHosts` share `Input.RequestedName` across all
+the protocols above. The same normalized name reaches `Conn.RequestedName`
+and `Event.Name`. A custom matcher can override it with `SetRequestedName`.
+Use ASCII A-labels for international domains. Treat all names as
+client-supplied routing hints.
+
+Use `And(RTSP(), Domain(pattern))` to bind a name to one protocol.
+The text form uses the same calls, for example `And(XMPP(), Domain("chat"))`.
+For a resolver, `Input.RTSPRequest()`, `GitRequest()`, `STOMPConnect()` and
+`OPCUAHello()` return a read-only parsed head and a `Result`. The corresponding
+`Conn` methods return the head if parsed. RTSP exposes the original URI and
+decoded path without its query. Git exposes the service and repository
+path. STOMP keeps the virtual host value even for a path-like name.
+Avoid logging whole URLs or paths when they can contain private data.
+
+RTSP requires a standard method, an absolute RTSP URI or an OPTIONS
+asterisk, and a version followed by CRLF. Some clients leave the user
+name and password in the URI, so do not log it.
+HTTP and SIP also use OPTIONS. HTTP CONNECT and STOMP CONNECT differ
+on the first line. RESP excludes inline commands, null arguments and
+non-printable command names. The first command must fit the sniff limit.
+The gRPC filter accepts `application/grpc` and `application/grpc+codec`,
+excluding gRPC-Web. For traffic inside TLS, route by SNI or terminate
+TLS before inspecting the application protocol.
+
+### Other matchers
+
 | Matcher                                       | Matches                                                    |
 |-----------------------------------------------|------------------------------------------------------------|
 | `Prefix(p...)`, `Regexp(re, n)`               | The first bytes                                            |
-| `HTTP1(filters...)`, `HTTP2(filters...)`      | HTTP/1.x requests, and h2c by its first request            |
-| `TLS(filters...)`                             | TLS ClientHellos, also across several records              |
-| `Minecraft(patterns...)`                       | Java Edition handshakes and server list pings by host       |
-| `Domain(patterns...)`                         | Any requested name, including TLS, HTTP and Minecraft      |
-| `SSH()`, `SOCKS4()`, `SOCKS5()`               | SSH clients that speak first, SOCKS requests and greetings |
-| `PostgreSQL()`, `MQTT()`, `RDP()`             | Database, MQTT and Remote Desktop clients                  |
-| `OpenVPN()`, `XMPP()`, `DNS()`                | OpenVPN over TCP, XMPP streams, DNS over TCP               |
-| `HTTP2Preface()`                              | The h2c connection preface alone                           |
+| `Domain(patterns...)`                         | The requested name from any supported protocol             |
 | `Silent(d)`                                   | Clients that sent nothing for d, as server-first protocols |
 | `RemoteIP(prefixes...)`, `RemoteIPFunc(fn)`   | Client addresses, from a fixed or a changing list          |
 | `LocalIP(prefixes...)`, `LocalIPFunc(fn)`     | The address the client connected to                        |
@@ -184,7 +231,7 @@ func copyHalf(dst halfConn, src net.Conn) {
 
 | Filters of | Filters                                                                                                            |
 |------------|--------------------------------------------------------------------------------------------------------------------|
-| HTTP       | `Host`, `HostRegexp`, `Path`, `PathPrefix`, `PathRegexp`, `Method`, `Header`, `HeaderRegexp`, `Query`, `WebSocket` |
+| HTTP       | `Host`, `HostRegexp`, `Path`, `PathPrefix`, `PathRegexp`, `Method`, `Header`, `HeaderRegexp`, `Query`, `WebSocket`, `GRPC` |
 | TLS        | `SNI`, `SNIRegexp`, `ALPN`, `MinTLSVersion`, `fingerprint.MatchJA4`, `fingerprint.MatchJA3`                        |
 
 - For HTTP, TLS and Domain, host patterns include an exact name;
@@ -253,10 +300,6 @@ A-labels for international names. The matcher checks the whole frame,
 including the status, login or transfer intent. It ignores data after a
 NUL and, from 26.4, properties after `?` for routing. All bytes are
 replayed unchanged. Treat the name as an untrusted routing hint.
-`Domain()` matches any nonempty requested name. `Domain(patterns...)`,
-`ResolveDomain` and `ResolveHosts` use the same name across TLS, HTTP and
-Minecraft, with the usual multi-level host patterns. Use a protocol
-matcher when the backend serves only one protocol.
 
 For a non-default public port, point each name's `_minecraft._tcp` SRV
 record at that same name and publish its address records. A client may
@@ -445,7 +488,7 @@ func resolveSites(sites *hostmatch.Map[[2]*portmux.Route]) portmux.ResolveFunc {
   `TryEdit`: `hostmatch.ErrEditConflict` means another writer committed first;
   a callback panic returns a `*hostmatch.PanicError`. Either error discards the batch.
   `Load` returns the current snapshot.
-- `ResolveHosts` and `ResolveDomain` route TLS, HTTP/1.x, h2c and Minecraft by the name
+- `ResolveHosts` and `ResolveDomain` route connections by the name
   the client asks for, and protocols of your own by the name a matcher sets
   with `Input.SetRequestedName`. Paths are for the HTTP server behind the
   route.
@@ -506,7 +549,8 @@ func serveTunnel(m *portmux.Mux, backend string) (*portmux.Route, error) {
 - A route delivers to `Accept`, or to its `Handler`, which needs no accept loop
   and scales best for a busy route.
 - A `Conn` carries what was parsed: `ClientHello`, `HTTPRequest`,
-  `HTTP2Request`, `MinecraftHandshake`, `RequestedName`, `ProxyHeader`, the values that your
+  `HTTP2Request`, `MinecraftHandshake`, `RTSPRequest`, `GitRequest`,
+  `STOMPConnect`, `OPCUAHello`, `RequestedName`, `ProxyHeader`, the values that your
   matchers stored with `Input.SetValue` (`Conn.Value`), `Entry` and `Route`.
   It keeps half-close and the fast copy paths of the underlying connection.
 - A panic in a matcher, resolver, PROXY policy or handler closes only its

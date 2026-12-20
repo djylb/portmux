@@ -34,13 +34,10 @@ func (d domainMatcher) String() string {
 	return call("Domain", d.set.Patterns(), quote)
 }
 
-// RequestedName returns the host name the connection asks for, normalized
-// as hostmatch.Normalize does: the name set with SetRequestedName, or else the
-// SNI of a TLS ClientHello, the host of an HTTP/1.x or h2c request without
-// its port, or the server name of a Minecraft handshake. A ClientHello or
-// HTTP request can have an empty name. A nameless legacy ping has no
-// usable address. Invalid names, nameless pings and other protocols
-// return NoMatch. Incomplete inputs return NeedMore.
+// RequestedName returns the normalized name from SetRequestedName or
+// from TLS, HTTP/1.x, h2c, Minecraft, XMPP, RTSP, STOMP, Git or OPC UA.
+// A ClientHello or HTTP request can have an empty name. Other protocols
+// without a usable name return NoMatch. Incomplete inputs return NeedMore.
 func (in *Input) RequestedName() (string, Result) {
 	n, res := in.requestedName()
 	switch {

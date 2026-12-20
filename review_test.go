@@ -506,7 +506,7 @@ func TestObservationAndParserAllocations(t *testing.T) {
 	}
 	stream := []byte("<stream:stream xmlns='jabber:server' xmlns:stream='" + streamNS + "'>")
 	if n := testing.AllocsPerRun(100, func() {
-		if matchXMPP(stream) != Match {
+		if _, r := matchXMPP(stream); r != Match {
 			t.Fatal("stream")
 		}
 	}); n != 0 {

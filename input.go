@@ -24,13 +24,15 @@ type Input struct {
 	proxy   *proxyproto.Header
 	entry   string
 
-	mc    minecraftScan
-	hello *tlshello.Hello
-	tls   tlshello.Scanner
-	req   *httphead.RoutedRequest
-	http  httphead.Scanner
-	req2  *httphead.RoutedRequest
-	h2    httphead.HTTP2Scanner
+	opening openingScan
+	resp    respScan
+	mc      minecraftScan
+	hello   *tlshello.Hello
+	tls     tlshello.Scanner
+	req     *httphead.RoutedRequest
+	http    httphead.Scanner
+	req2    *httphead.RoutedRequest
+	h2      httphead.HTTP2Scanner
 	// hosts are the normalized hosts of req and req2, made on first use:
 	// every route that asks for the host of a request gets it from here
 	// instead of normalizing, and so allocating, it again.
@@ -119,7 +121,23 @@ func (in *Input) protocolHead(scan bool) (any, Result) {
 	if in.mc.parsed.res == Match {
 		return in.mc.handshake(in.data), Match
 	}
-	if in.tlsP.res == NeedMore || in.httpP.res == NeedMore || in.h2P.res == NeedMore || in.mc.parsed.res == NeedMore {
+	if in.opening.head != nil {
+		return in.opening.head, Match
+	}
+	need := false
+	if scan {
+		for _, m := range [...]openingMatcher{xmpp, rtsp, stomp, git, opcua} {
+			switch m.Match(in) {
+			case Match:
+				return in.opening.head, Match
+			case NoMatch:
+				continue
+			case NeedMore:
+				need = true
+			}
+		}
+	}
+	if need || in.tlsP.res == NeedMore || in.httpP.res == NeedMore || in.h2P.res == NeedMore || in.mc.parsed.res == NeedMore {
 		return nil, NeedMore
 	}
 	return nil, NoMatch
@@ -201,6 +219,8 @@ func NewInput(remote, local net.Addr) *Input {
 // them over. Matchers must not call SetBytes on the Input they are given.
 func (in *Input) SetBytes(data []byte, final bool) {
 	if len(data) < len(in.data) {
+		in.opening = openingScan{}
+		in.resp = respScan{}
 		in.mc = minecraftScan{}
 		in.hello, in.tls, in.tlsP = nil, tlshello.Scanner{}, parseState{}
 		in.http.Reset()

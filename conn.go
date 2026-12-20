@@ -398,10 +398,9 @@ func (c *Conn) HTTP2Request() *httphead.RoutedRequest {
 	return req
 }
 
-// RequestedName returns the host name the client asked for, as
-// found while matching. Input.SetRequestedName takes precedence over
-// the Minecraft server name, the SNI of the ClientHello and the host of the
-// HTTP request without its port. The name is normalized, or "" without one.
+// RequestedName returns the normalized name found while matching, as
+// Input.RequestedName does, or "" without one. A name a matcher set
+// with Input.SetRequestedName takes precedence.
 func (c *Conn) RequestedName() string {
 	return c.requestedName()
 }
@@ -464,6 +463,7 @@ func (p *parsed) host(in *Input) (hostmatch.Name, Result) {
 	if p.name != nil {
 		return *p.name, Match
 	}
+	var name string
 	switch h := p.head.(type) {
 	case *tlshello.Hello:
 		return h.Name(), Match
@@ -473,9 +473,20 @@ func (p *parsed) host(in *Input) (hostmatch.Name, Result) {
 		}
 		return hostmatch.NormalizeHost(h.Host), Match
 	case *MinecraftHandshake:
-		if h.ServerName != "" {
-			return hostmatch.Normalize(h.ServerName), Match
-		}
+		name = h.ServerName
+	case xmppName:
+		name = string(h)
+	case *RTSPRequest:
+		name = h.Host
+	case *GitRequest:
+		name = h.Host
+	case *OPCUAHello:
+		name = h.Host
+	case *STOMPConnect:
+		name = h.name
+	}
+	if name != "" {
+		return hostmatch.Normalize(name), Match
 	}
 	return hostmatch.Name{}, NoMatch
 }

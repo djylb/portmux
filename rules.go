@@ -145,8 +145,8 @@ func portableRule(v any, depth int) bool {
 		return v != nil
 	case headerRegexpFilter, regexpFilter[*httphead.RoutedRequest], regexpFilter[*tlshello.Hello]:
 		return true
-	case alwaysMatcher, anyMatcher, prefixMatcher, binaryMatcher, minecraftMatcher, domainMatcher, portMatcher, silentMatcher,
-		hostFilter, listFilter, queryFilter, headerFilter, webSocketFilter, sniFilter, minVersionFilter, alpnFilter:
+	case alwaysMatcher, anyMatcher, prefixMatcher, binaryMatcher, openingMatcher, respMatcher, minecraftMatcher, domainMatcher, portMatcher, silentMatcher,
+		hostFilter, listFilter, queryFilter, headerFilter, webSocketFilter, grpcFilter, sniFilter, minVersionFilter, alpnFilter:
 		return true
 	default:
 		return false
@@ -313,6 +313,8 @@ func init() { //nolint:gochecknoinits // The builders look up the tables recursi
 		"AnyBytes": noArgs(AnyBytes), "Always": noArgs(Always), "SSH": noArgs(SSH), "HTTP2Preface": noArgs(HTTP2Preface),
 		"SOCKS4": noArgs(SOCKS4), "SOCKS5": noArgs(SOCKS5), "PostgreSQL": noArgs(PostgreSQL), "MQTT": noArgs(MQTT),
 		"RDP": noArgs(RDP), "OpenVPN": noArgs(OpenVPN), "XMPP": noArgs(XMPP), "DNS": noArgs(DNS),
+		"RTSP": noArgs(RTSP), "RESP": noArgs(RESP), "AMQP": noArgs(AMQP), "STOMP": noArgs(STOMP),
+		"Git": noArgs(Git), "OPCUA": noArgs(OPCUA),
 
 		"And":       variadic((*parser).matcher, And),
 		"Or":        variadic((*parser).matcher, Or),
@@ -361,6 +363,7 @@ func init() { //nolint:gochecknoinits // The builders look up the tables recursi
 		"Header":     nameAndStrings(Header),
 		"Query":      nameAndStrings(Query),
 		"WebSocket":  noArgs(WebSocket),
+		"GRPC":       noArgs(GRPC),
 		"HeaderRegexp": {lo: 2, hi: 2, build: func(p *parser, args []*node) (HTTPFilter, error) {
 			name, err := p.str(args[0])
 			if err != nil {

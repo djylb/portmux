@@ -222,7 +222,7 @@ func matchIf(ok bool) Result {
 // stream element is complete. It requires both the stream prefix binding
 // and the default content namespace, and rules out headers longer than 2 KiB.
 func XMPP() Matcher {
-	return binaryMatcher{name: "XMPP", match: matchXMPP}
+	return xmpp
 }
 
 // maxXMPPHeader bounds the declaration and stream element that XMPP looks at,
@@ -232,37 +232,37 @@ const maxXMPPHeader = 2 << 10
 
 const xmlns = "xmlns"
 
-func matchXMPP(b []byte) Result {
-	res := matchXMPPHeader(b[:min(len(b), maxXMPPHeader)])
+func matchXMPP(b []byte) ([]byte, Result) {
+	to, res := matchXMPPHeader(b[:min(len(b), maxXMPPHeader)])
 	if res == NeedMore && len(b) >= maxXMPPHeader {
-		return NoMatch
+		return nil, NoMatch
 	}
-	return res
+	return to, res
 }
 
-func matchXMPPHeader(b []byte) Result {
+func matchXMPPHeader(b []byte) ([]byte, Result) {
 	const decl, stream = "<?xml", "<stream:stream"
 	switch {
 	case len(b) == 0:
-		return NeedMore
+		return nil, NeedMore
 	case b[0] != '<':
-		return NoMatch
+		return nil, NoMatch
 	}
 	rest := b
 	if res := matchPrefixes(b, []string{decl, stream}); res != Match {
-		return res
+		return nil, res
 	}
 	if bytes.HasPrefix(b, []byte(decl)) {
 		_, after, ok := bytes.Cut(b, []byte("?>"))
 		if !ok {
-			return NeedMore
+			return nil, NeedMore
 		}
 		if !xmppDeclaration.Match(b[:len(b)-len(after)]) {
-			return NoMatch
+			return nil, NoMatch
 		}
 		rest = bytes.TrimLeft(after, " \t\r\n")
 		if res := matchPrefixes(rest, []string{stream}); res != Match {
-			return res
+			return nil, res
 		}
 	}
 	var quote byte
@@ -277,10 +277,12 @@ func matchXMPPHeader(b []byte) Result {
 		case '\'', '"':
 			quote = c
 		case '>':
-			return matchIf(xmppAttributes(rest[len(stream):i]))
+			var to []byte
+			valid := xmppAttributes(rest[len(stream):i], &to)
+			return to, matchIf(valid)
 		}
 	}
-	return NeedMore
+	return nil, NeedMore
 }
 
 // XML declarations in XMPP use XML 1.0 and UTF-8.
@@ -328,7 +330,7 @@ const (
 	streamNS = "http://etherx.jabber.org/streams"
 )
 
-func xmppAttributes(header []byte) bool {
+func xmppAttributes(header []byte, to *[]byte) bool {
 	var namespace, stream bool
 	var seen uint64
 	for attrs := streamAttrs(header); ; {
@@ -353,6 +355,8 @@ func xmppAttributes(header []byte) bool {
 		}
 		seen |= bit
 		switch {
+		case string(name) == "to":
+			*to = value
 		case string(name) == xmlns:
 			switch {
 			case xmlValueEqual(value, []byte("jabber:client")), xmlValueEqual(value, []byte("jabber:server")),

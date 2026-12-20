@@ -285,3 +285,45 @@ func (h http2Matcher) Match(in *Input) Result {
 }
 
 func (h http2Matcher) String() string { return call("HTTP2", h, describe[HTTPFilter]) }
+
+// GRPC accepts HTTP/2 POST requests with a native gRPC content type.
+// Use HTTP2(GRPC()) on connections where the client sends its headers
+// without waiting for the server's SETTINGS.
+func GRPC() HTTPFilter { return grpcFilter{} }
+
+type grpcFilter struct{}
+
+func (grpcFilter) String() string { return "GRPC()" }
+func (grpcFilter) Match(r *httphead.RoutedRequest) bool {
+	const grpcMethod = "POST"
+	if r.Proto != "HTTP/2.0" || r.Method != grpcMethod {
+		return false
+	}
+	found := false
+	for v := range r.Header.All("Content-Type") {
+		if found {
+			return false
+		}
+		media, _, _ := strings.Cut(v, ";")
+		media = strings.TrimSpace(media)
+		base, sub, plus := strings.Cut(media, "+")
+		if !strings.EqualFold(base, "application/grpc") || plus && !grpcSubtype(sub) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func grpcSubtype(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			continue
+		}
+		if strings.IndexByte("!#$&^_.+-", c) < 0 {
+			return false
+		}
+	}
+	return s != ""
+}
