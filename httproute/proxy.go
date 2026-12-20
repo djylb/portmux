@@ -246,6 +246,16 @@ func (rs *reqState) roundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func modifyResponse(res *http.Response) error {
+	// ReverseProxy closes the body when this hook returns an error, but
+	// a callback panic skips that path and reaches the router's recovery.
+	defer func() {
+		if v := recover(); v != nil {
+			if res.Body != nil {
+				_ = res.Body.Close()
+			}
+			panic(v)
+		}
+	}()
 	rs := stateOf(res.Request.Context())
 	rt := rs.route
 	if res.StatusCode == http.StatusSwitchingProtocols {

@@ -230,19 +230,29 @@ func (a *attemptBody) Read(p []byte) (int, error) {
 
 // end stops the attempt's reads, so that the transport, which may read
 // after RoundTrip returns, no longer takes the body from the next attempt.
-// A read in progress makes the body unable to be sent again.
+// A read in progress makes the body unable to be sent again and must be
+// unblocked by closing the source.
 func (a *attemptBody) end() {
 	b := a.r
 	b.mu.Lock()
+	if a.done {
+		b.mu.Unlock()
+		return
+	}
 	a.done = true
-	if b.reading {
+	reading := b.reading
+	if reading {
 		b.over, b.buf = true, nil
 	}
 	b.mu.Unlock()
+	if reading {
+		_ = b.src.Close()
+	}
 }
 
 // Close ends the attempt. The client's body stays open for the next
-// attempt; the server closes it when the request ends.
+// attempt unless a read is in progress, in which case no attempt can
+// follow. The server also closes it when the request ends.
 func (a *attemptBody) Close() error {
 	a.end()
 	return nil
