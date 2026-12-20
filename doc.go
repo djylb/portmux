@@ -19,7 +19,7 @@
 //     Snapshot shows the listeners, routes and counters, Bans the banned
 //     clients; SetOptions changes limits and timeouts while serving;
 //     Shutdown and Close stop the Mux.
-//   - Matchers: Prefix, Regexp, HTTP1, HTTP2, TLS, Domain, HTTP2Preface, SSH,
+//   - Matchers: Prefix, Regexp, HTTP1, HTTP2, TLS, Minecraft, Domain, HTTP2Preface, SSH,
 //     SOCKS4, SOCKS5, PostgreSQL, MQTT, RDP, OpenVPN, XMPP and DNS look at the
 //     bytes; AnyBytes takes any client that sent a byte, Silent routes
 //     clients that wait for the server and Always takes every connection
@@ -34,7 +34,7 @@
 //     routes can be kept as text, next to the other settings of their
 //     RouteConfig.
 //   - Delivered connections: Conn replays the sniffed bytes and carries the
-//     parsed ClientHello, HTTP/1 and h2c request and PROXY header, what your
+//     parsed ClientHello, Minecraft handshake, HTTP request and PROXY header, what your
 //     matchers stored with Input.SetValue, its entry and the matching Route. Peek sniffs one connection without a Mux, and
 //     NewInput runs matchers on bytes of your choice.
 //   - Options: timeouts, buffer limits, limits of the connections being

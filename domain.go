@@ -2,14 +2,13 @@ package portmux
 
 import "github.com/djylb/portmux/hostmatch"
 
-// Domain matches connections whose requested name, as Input.RequestedName
-// returns it, matches one of the patterns: TLS ClientHellos by their SNI and
-// HTTP/1.x and h2c requests by their host, so that one matcher routes a
-// site's HTTPS and HTTP traffic. Patterns work as in hostmatch.Set; it is short for
-// Or(TLS(SNI(patterns...)), HTTP1(Host(patterns...)),
-// HTTP2(Host(patterns...))). It panics on a pattern that
-// hostmatch.CheckPattern refuses.
+// Domain matches the requested name of any supported protocol. With no
+// patterns it accepts any nonempty name. Patterns follow hostmatch.Set,
+// including its multi-level wildcards. Invalid patterns panic.
 func Domain(patterns ...string) Matcher {
+	if len(patterns) == 0 {
+		return domainMatcher{}
+	}
 	return domainMatcher{set: hostmatch.NewSet(patterns...)}
 }
 
@@ -22,18 +21,26 @@ func (d domainMatcher) Match(in *Input) Result {
 	if res != Match {
 		return res
 	}
+	if d.set == nil {
+		return matchIf(n.Valid() && n.String() != "")
+	}
 	return matchIf(d.set.MatchName(n))
 }
 
-func (d domainMatcher) String() string { return call("Domain", d.set.Patterns(), quote) }
+func (d domainMatcher) String() string {
+	if d.set == nil {
+		return "Domain()"
+	}
+	return call("Domain", d.set.Patterns(), quote)
+}
 
 // RequestedName returns the host name the connection asks for, normalized
 // as hostmatch.Normalize does: the name set with SetRequestedName, or else the
-// SNI of a TLS ClientHello, or the host of an HTTP/1.x or h2c request without
-// its port. The name is empty for a
-// ClientHello or request without one. It returns NoMatch when the
-// connection is none of these or its name is not a valid host name, and
-// NeedMore until it can tell.
+// SNI of a TLS ClientHello, the host of an HTTP/1.x or h2c request without
+// its port, or the server name of a Minecraft handshake. A ClientHello or
+// HTTP request can have an empty name. A nameless legacy ping has no
+// usable address. Invalid names, nameless pings and other protocols
+// return NoMatch. Incomplete inputs return NeedMore.
 func (in *Input) RequestedName() (string, Result) {
 	n, res := in.requestedName()
 	switch {
@@ -49,22 +56,12 @@ func (in *Input) requestedName() (hostmatch.Name, Result) {
 	if in.named {
 		return in.name, Match
 	}
-	hello, tlsRes := in.ClientHello()
-	if tlsRes == Match {
-		return hello.Name(), Match
+	head, r := in.protocolHead(true)
+	if r != Match {
+		return hostmatch.Name{}, r
 	}
-	req, httpRes := in.HTTPRequest()
-	if httpRes == Match && req != nil {
-		return in.requestHost(req), Match
-	}
-	req, h2Res := in.HTTP2Request()
-	if h2Res == Match && req != nil {
-		return in.requestHost(req), Match
-	}
-	if tlsRes == NeedMore || httpRes == NeedMore || h2Res == NeedMore {
-		return hostmatch.Name{}, NeedMore
-	}
-	return hostmatch.Name{}, NoMatch
+	p := parsed{head: head}
+	return p.host(in)
 }
 
 // ResolveHosts returns a resolver that routes connections by the name they

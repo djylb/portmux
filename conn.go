@@ -372,28 +372,36 @@ func (c *Conn) NetConn() net.Conn {
 // ClientHello returns the TLS ClientHello parsed while matching, or nil when
 // none was parsed. It is always set for routes that matched with TLS.
 func (c *Conn) ClientHello() *tlshello.Hello {
-	return c.hello
+	h, _ := c.head.(*tlshello.Hello)
+	return h
+}
+
+// MinecraftHandshake returns the handshake or legacy ping parsed while matching, or nil.
+func (c *Conn) MinecraftHandshake() *MinecraftHandshake {
+	h, _ := c.head.(*MinecraftHandshake)
+	return h
 }
 
 // HTTPRequest returns the HTTP/1.x request head parsed while matching, or
 // nil when none was parsed. It is always set for routes that matched with
 // HTTP1.
 func (c *Conn) HTTPRequest() *httphead.RoutedRequest {
-	return c.req
+	req, _ := c.requests()
+	return req
 }
 
 // HTTP2Request returns the first request of a cleartext HTTP/2 connection
 // parsed while matching, or nil when none was parsed. It is always set for
 // routes that matched with HTTP2.
 func (c *Conn) HTTP2Request() *httphead.RoutedRequest {
-	return c.req2
+	_, req := c.requests()
+	return req
 }
 
 // RequestedName returns the host name the client asked for, as
-// Input.RequestedName does: the name a matcher set with
-// Input.SetRequestedName, or the SNI of the ClientHello, or the host of the
-// HTTP request without its port, normalized, from what was parsed while
-// matching, or "" without one.
+// found while matching. Input.SetRequestedName takes precedence over
+// the Minecraft server name, the SNI of the ClientHello and the host of the
+// HTTP request without its port. The name is normalized, or "" without one.
 func (c *Conn) RequestedName() string {
 	return c.requestedName()
 }
@@ -418,20 +426,31 @@ func (in *Input) addresses() eventAddresses {
 }
 
 func (a eventAddresses) event(entry string, route *Route, p *parsed, err error) Event {
+	hello, _ := p.head.(*tlshello.Hello)
+	mc, _ := p.head.(*MinecraftHandshake)
+	req, req2 := p.requests()
 	return Event{Entry: entry, Route: route, Err: err, Remote: a.remote, Local: a.local, Peer: a.peer,
-		Name: p.requestedName(), ClientHello: p.hello, HTTPRequest: p.req, HTTP2Request: p.req2, values: p.values}
+		Name: p.requestedName(), MinecraftHandshake: mc, ClientHello: hello, HTTPRequest: req, HTTP2Request: req2, values: p.values}
 }
 
 // parsed is what matching found out about a connection: the protocol heads
 // that were parsed, the values of Input.SetValue and the name of
 // Input.SetRequestedName. Input.parsed fills it, and Conn and the events of
 // the connection carry it.
+// The supported wire formats are mutually exclusive. Keep one pointer
+// and its type so adding a protocol does not grow every Conn.
 type parsed struct {
-	hello  *tlshello.Hello
-	req    *httphead.RoutedRequest // HTTP/1.x
-	req2   *httphead.RoutedRequest // h2c
+	head   any
 	values valueList
-	name   *hostmatch.Name // or nil
+	name   *hostmatch.Name
+}
+
+func (p *parsed) requests() (http1, http2 *httphead.RoutedRequest) {
+	req, _ := p.head.(*httphead.RoutedRequest)
+	if req != nil && req.Proto == "HTTP/2.0" {
+		return nil, req
+	}
+	return req, nil
 }
 
 // value returns the value stored under key, or nil.
@@ -439,20 +458,30 @@ func (p *parsed) value(key any) any {
 	return p.values.get(key)
 }
 
-// requestedName returns the normalized name of the first of the name, the
-// hello and the requests that is set, or "".
-func (p *parsed) requestedName() string {
-	var n hostmatch.Name
-	switch {
-	case p.name != nil:
-		n = *p.name
-	case p.hello != nil:
-		n = p.hello.Name()
-	case p.req != nil:
-		n = hostmatch.NormalizeHost(p.req.Host)
-	case p.req2 != nil:
-		n = hostmatch.NormalizeHost(p.req2.Host)
+// host uses the matching cache when called from an Input. Neither the
+// connection nor its events retain that scratch space.
+func (p *parsed) host(in *Input) (hostmatch.Name, Result) {
+	if p.name != nil {
+		return *p.name, Match
 	}
+	switch h := p.head.(type) {
+	case *tlshello.Hello:
+		return h.Name(), Match
+	case *httphead.RoutedRequest:
+		if in != nil {
+			return in.requestHost(h), Match
+		}
+		return hostmatch.NormalizeHost(h.Host), Match
+	case *MinecraftHandshake:
+		if h.ServerName != "" {
+			return hostmatch.Normalize(h.ServerName), Match
+		}
+	}
+	return hostmatch.Name{}, NoMatch
+}
+
+func (p *parsed) requestedName() string {
+	n, _ := p.host(nil)
 	if !n.Valid() {
 		return ""
 	}

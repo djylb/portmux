@@ -252,13 +252,14 @@ type Event struct {
 	// Name is the host name the client asked for, as Conn.RequestedName
 	// returns it, from what matchers parsed, or "".
 	Name string
-	// ClientHello, HTTPRequest and HTTP2Request are what matchers parsed of
+	// The following fields hold the protocol heads parsed while matching
 	// the connection, for example to log the fingerprint of a client that
 	// was refused. Each is set only when its parse succeeded, that is,
 	// matched a complete head, and is nil otherwise.
-	ClientHello  *tlshello.Hello
-	HTTPRequest  *httphead.RoutedRequest
-	HTTP2Request *httphead.RoutedRequest
+	MinecraftHandshake *MinecraftHandshake
+	ClientHello        *tlshello.Hello
+	HTTPRequest        *httphead.RoutedRequest
+	HTTP2Request       *httphead.RoutedRequest
 	// Peer is the address of the TCP peer, which differs from Remote when a
 	// PROXY header was parsed: the peer is then the proxy that sent it.
 	Peer net.Addr

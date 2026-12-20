@@ -26,6 +26,7 @@ func TestParseMatcherRoundTrip(t *testing.T) {
 	many = append(many, netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2001:db9::/32"))
 	matchers := []Matcher{
 		AnyBytes(), Always(), SSH(), HTTP2Preface(), SOCKS4(), SOCKS5(), PostgreSQL(), MQTT(), RDP(), OpenVPN(), XMPP(), DNS(),
+		Domain(), Minecraft(), Minecraft("play", "*.zone"),
 		Prefix("TST", "a\"b\x00"), Domain("*.example.com", ""), Regexp(regexp.MustCompile(`^[A-Z]+ \S+ RTSP`), 32),
 		Silent(1500 * time.Millisecond),
 		RemoteIP(netip.MustParsePrefix("192.168.1.7/24"), netip.MustParsePrefix("::1/128")), RemoteIP(many...), LocalIP(), LocalPort(80, 443),

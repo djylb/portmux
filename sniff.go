@@ -433,6 +433,7 @@ func (s *sniffer) match(tables *atomic.Pointer[table], maxSniffBytes int) (*Rout
 			return nil, io.EOF
 		}
 		in.final = eof || len(s.buf) >= limit
+		in.endOfStream = len(s.buf) < limit && (eof || s.err != nil && len(in.data) > 0 && isTimeout(s.err))
 		switch r, via, res := s.rules.evaluate(s.dead, in); res {
 		case Match:
 			s.via = via

@@ -176,6 +176,16 @@ func (h *Set) Match(host string) bool {
 
 // MatchName reports whether a prepared name matches one of the patterns.
 func (h *Set) MatchName(n Name) bool {
+	return h.matchName(n, false)
+}
+
+// MatchOneLevel is MatchName with suffix patterns limited to one
+// additional label. Exact matches are unchanged.
+func (h *Set) MatchOneLevel(n Name) bool {
+	return h.matchName(n, true)
+}
+
+func (h *Set) matchName(n Name, oneLevel bool) bool {
 	switch {
 	case !n.valid:
 		return false
@@ -192,7 +202,7 @@ func (h *Set) MatchName(n Name) bool {
 		return true
 	}
 	for _, s := range h.suffixes {
-		if len(n.name) > len(s) && strings.HasSuffix(n.name, s) {
+		if len(n.name) > len(s) && strings.HasSuffix(n.name, s) && (!oneLevel || strings.IndexByte(n.name, '.') == len(n.name)-len(s)) {
 			return true
 		}
 	}

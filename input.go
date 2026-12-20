@@ -24,6 +24,7 @@ type Input struct {
 	proxy   *proxyproto.Header
 	entry   string
 
+	mc    minecraftScan
 	hello *tlshello.Hello
 	tls   tlshello.Scanner
 	req   *httphead.RoutedRequest
@@ -48,11 +49,12 @@ type Input struct {
 
 	// The state of the three scans above, kept together: they are a few
 	// bytes each.
-	tlsP  parseState
-	httpP parseState
-	h2P   parseState
-	named bool // name is set
-	final bool // no more bytes will come
+	tlsP        parseState
+	httpP       parseState
+	h2P         parseState
+	named       bool // name is set
+	final       bool // no more bytes will come
+	endOfStream bool // EOF or sniff deadline, not a truncated buffer
 }
 
 type inputValue struct{ key, value any }
@@ -82,19 +84,45 @@ func (in *Input) Value(key any) any {
 // whatever the outcome.
 func (in *Input) parsed() parsed {
 	p := parsed{values: in.values}
-	if in.tlsP.res == Match {
-		p.hello = in.hello
-	}
-	if in.httpP.res == Match {
-		p.req = in.req
-	}
-	if in.h2P.res == Match {
-		p.req2 = in.req2
-	}
+	p.head, _ = in.protocolHead(false)
 	if in.named {
 		p.name = &in.name
 	}
 	return p
+}
+
+// protocolHead selects the first complete name-bearing protocol head.
+// Name-based routes scan on demand. Delivery and events only consult
+// completed scans, so they never start parsing another protocol.
+func (in *Input) protocolHead(scan bool) (any, Result) {
+	if scan {
+		in.ClientHello()
+	}
+	if in.tlsP.res == Match {
+		return in.hello, Match
+	}
+	if scan {
+		in.HTTPRequest()
+	}
+	if in.httpP.res == Match && in.req != nil {
+		return in.req, Match
+	}
+	if scan {
+		in.HTTP2Request()
+	}
+	if in.h2P.res == Match && in.req2 != nil {
+		return in.req2, Match
+	}
+	if scan {
+		in.scanMinecraft()
+	}
+	if in.mc.parsed.res == Match {
+		return in.mc.handshake(in.data), Match
+	}
+	if in.tlsP.res == NeedMore || in.httpP.res == NeedMore || in.h2P.res == NeedMore || in.mc.parsed.res == NeedMore {
+		return nil, NeedMore
+	}
+	return nil, NoMatch
 }
 
 // SetValue stores value under key for the rest of the matching of this
@@ -173,6 +201,7 @@ func NewInput(remote, local net.Addr) *Input {
 // them over. Matchers must not call SetBytes on the Input they are given.
 func (in *Input) SetBytes(data []byte, final bool) {
 	if len(data) < len(in.data) {
+		in.mc = minecraftScan{}
 		in.hello, in.tls, in.tlsP = nil, tlshello.Scanner{}, parseState{}
 		in.http.Reset()
 		in.req, in.httpP = nil, parseState{}
@@ -183,7 +212,7 @@ func (in *Input) SetBytes(data []byte, final bool) {
 		in.values = in.values[:0]
 		in.name, in.named = hostmatch.Name{}, false
 	}
-	in.data, in.final = data, final
+	in.data, in.final, in.endOfStream = data, final, final
 }
 
 // Bytes returns the bytes received so far, after any PROXY protocol header.
@@ -214,7 +243,7 @@ func (in *Input) LocalAddr() net.Addr {
 // SetRequestedName sets the host name that the connection asks for, for a
 // protocol of your own that names its target: Domain, ResolveHosts,
 // ResolveDomain, Conn.RequestedName and Event.Name then see it, in place of
-// the parsed TLS and HTTP names. It is normalized as hostmatch.Normalize
+// any parsed protocol name. It is normalized as hostmatch.Normalize
 // does; a name that is not a valid host name matches no name. Like a value,
 // it lasts for the rest of the matching of the connection.
 func (in *Input) SetRequestedName(name string) {

@@ -2,7 +2,7 @@
 
 Serve multiple protocols on one port by sniffing the first bytes of each
 connection — HTTP/1, h2c, TLS (SNI/ALPN/JA4), PROXY protocol, SSH, SOCKS,
-databases and custom prefixes — and routing them to separate `net.Listener`s
+Minecraft Java Edition, databases and custom prefixes — and routing them to separate `net.Listener`s
 or handlers. Routes, limits and options change while serving.
 
 Requires Go 1.26. Besides the standard library it uses only
@@ -168,7 +168,8 @@ func copyHalf(dst halfConn, src net.Conn) {
 | `Prefix(p...)`, `Regexp(re, n)`               | The first bytes                                            |
 | `HTTP1(filters...)`, `HTTP2(filters...)`      | HTTP/1.x requests, and h2c by its first request            |
 | `TLS(filters...)`                             | TLS ClientHellos, also across several records              |
-| `Domain(patterns...)`                         | TLS by SNI, and HTTP/1.x and h2c by host, in one matcher   |
+| `Minecraft(patterns...)`                       | Java Edition handshakes and server list pings by host       |
+| `Domain(patterns...)`                         | Any requested name, including TLS, HTTP and Minecraft      |
 | `SSH()`, `SOCKS4()`, `SOCKS5()`               | SSH clients that speak first, SOCKS requests and greetings |
 | `PostgreSQL()`, `MQTT()`, `RDP()`             | Database, MQTT and Remote Desktop clients                  |
 | `OpenVPN()`, `XMPP()`, `DNS()`                | OpenVPN over TCP, XMPP streams, DNS over TCP               |
@@ -186,7 +187,7 @@ func copyHalf(dst halfConn, src net.Conn) {
 | HTTP       | `Host`, `HostRegexp`, `Path`, `PathPrefix`, `PathRegexp`, `Method`, `Header`, `HeaderRegexp`, `Query`, `WebSocket` |
 | TLS        | `SNI`, `SNIRegexp`, `ALPN`, `MinTLSVersion`, `fingerprint.MatchJA4`, `fingerprint.MatchJA3`                        |
 
-- Host patterns include an exact name;
+- For HTTP, TLS and Domain, host patterns include an exact name;
   `*.example.com`, any name below example.com at any depth (`a.b.example.com`
   too) but not example.com itself; `.example.com`, example.com and every
   name below it; `*`, any name; and `""`, a hello or request without a name.
@@ -234,6 +235,39 @@ Matchers return `NeedMore` until they can decide, and their decisions must be
 final: a longer input must get the same answer. They must not block. A parser
 of your own can keep its state between calls on one connection with
 `Input.SetValue` and `Input.Value`, as the built-in parsers do.
+
+### Minecraft Java Edition
+
+Use `m.Listen(portmux.Minecraft(name))` for each server. Register exact
+names before wildcard routes, then `Minecraft()` for a default server if
+wanted. A leading `*.` covers **one** label here. No other wildcard, empty
+pattern or leading dot is accepted. You can share the listener with TLS,
+HTTP and SSH. Put Minecraft before OpenVPN if using both, since some
+lengths and protocol versions also look like its three-byte reset header.
+
+`in.MinecraftHandshake()` returns the parsed handshake and a `Result` for
+a resolver. After matching, `conn.MinecraftHandshake()` and
+`Event.MinecraftHandshake` expose the same fields. `ServerName` contains
+the lowercase ASCII name without a trailing dot or IPv6 brackets. Use
+A-labels for international names. The matcher checks the whole frame,
+including the status, login or transfer intent. It ignores data after a
+NUL and, from 26.4, properties after `?` for routing. All bytes are
+replayed unchanged. Treat the name as an untrusted routing hint.
+`Domain()` matches any nonempty requested name. `Domain(patterns...)`,
+`ResolveDomain` and `ResolveHosts` use the same name across TLS, HTTP and
+Minecraft, with the usual multi-level host patterns. Use a protocol
+matcher when the backend serves only one protocol.
+
+For a non-default public port, point each name's `_minecraft._tcp` SRV
+record at that same name and publish its address records. A client may
+send the SRV target in place of the name the player entered.
+
+Legacy 1.6 pings carry a host. Older `FE` and `FE 01` pings have none and
+can start longer packets. Only `Minecraft()` accepts them, at EOF or the
+sniff deadline (or final input to `SetBytes`). Reaching the byte limit
+alone cannot identify one. Set a finite sniff timeout shorter than the
+client's wait if serving such pings. This TCP matcher does not handle
+Bedrock Edition.
 
 ## Combining Conditions
 
@@ -390,7 +424,11 @@ func resolveSites(sites *hostmatch.Map[[2]*portmux.Route]) portmux.ResolveFunc {
 		if _, res := in.ClientHello(); res == portmux.Match {
 			return s[0], s[0] != nil
 		}
-		return s[1], s[1] != nil
+		if _, res := in.HTTPRequest(); res == portmux.Match {
+			return s[1], s[1] != nil
+		}
+		_, res := in.HTTP2Request()
+		return s[1], res == portmux.Match && s[1] != nil
 	})
 }
 ```
@@ -407,7 +445,7 @@ func resolveSites(sites *hostmatch.Map[[2]*portmux.Route]) portmux.ResolveFunc {
   `TryEdit`: `hostmatch.ErrEditConflict` means another writer committed first;
   a callback panic returns a `*hostmatch.PanicError`. Either error discards the batch.
   `Load` returns the current snapshot.
-- `ResolveHosts` and `ResolveDomain` route TLS, HTTP/1.x and h2c by the name
+- `ResolveHosts` and `ResolveDomain` route TLS, HTTP/1.x, h2c and Minecraft by the name
   the client asks for, and protocols of your own by the name a matcher sets
   with `Input.SetRequestedName`. Paths are for the HTTP server behind the
   route.
@@ -468,7 +506,7 @@ func serveTunnel(m *portmux.Mux, backend string) (*portmux.Route, error) {
 - A route delivers to `Accept`, or to its `Handler`, which needs no accept loop
   and scales best for a busy route.
 - A `Conn` carries what was parsed: `ClientHello`, `HTTPRequest`,
-  `HTTP2Request`, `RequestedName`, `ProxyHeader`, the values that your
+  `HTTP2Request`, `MinecraftHandshake`, `RequestedName`, `ProxyHeader`, the values that your
   matchers stored with `Input.SetValue` (`Conn.Value`), `Entry` and `Route`.
   It keeps half-close and the fast copy paths of the underlying connection.
 - A panic in a matcher, resolver, PROXY policy or handler closes only its

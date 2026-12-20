@@ -145,7 +145,7 @@ func portableRule(v any, depth int) bool {
 		return v != nil
 	case headerRegexpFilter, regexpFilter[*httphead.RoutedRequest], regexpFilter[*tlshello.Hello]:
 		return true
-	case alwaysMatcher, anyMatcher, prefixMatcher, binaryMatcher, domainMatcher, portMatcher, silentMatcher,
+	case alwaysMatcher, anyMatcher, prefixMatcher, binaryMatcher, minecraftMatcher, domainMatcher, portMatcher, silentMatcher,
 		hostFilter, listFilter, queryFilter, headerFilter, webSocketFilter, sniFilter, minVersionFilter, alpnFilter:
 		return true
 	default:
@@ -317,6 +317,7 @@ func init() { //nolint:gochecknoinits // The builders look up the tables recursi
 		"And":       variadic((*parser).matcher, And),
 		"Or":        variadic((*parser).matcher, Or),
 		prefixName:  variadic((*parser).str, Prefix),
+		"Minecraft": variadic((*parser).minecraftPattern, Minecraft),
 		"Domain":    variadic((*parser).hostPattern, Domain),
 		"RemoteIP":  variadic((*parser).prefix, RemoteIP),
 		"LocalIP":   variadic((*parser).prefix, LocalIP),
@@ -574,6 +575,17 @@ func (p *parser) str(n *node) (string, error) {
 		return "", p.fail(n.pos, "expected a string")
 	}
 	return n.text, nil
+}
+
+func (p *parser) minecraftPattern(n *node) (string, error) {
+	s, err := p.str(n)
+	if err != nil {
+		return "", err
+	}
+	if err := checkMinecraftPattern(s); err != nil {
+		return "", p.fail(n.pos, "%v", err)
+	}
+	return s, nil
 }
 
 // hostPattern is a string that hostmatch.CheckPattern accepts.
