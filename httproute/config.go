@@ -205,7 +205,7 @@ type Proxy struct {
 // backend only if its Dial chooses one.
 //
 // An attempt is retried only when it failed without a response: the
-// backend's response, even a 1xx one, was not passed to the client, and
+// transport observed no response byte (even a partial header or 1xx), and
 // the client is still waiting. An attempt that got no connection never
 // reached a backend and is retried for any method. One that got a
 // connection may have, and is retried only for the idempotent methods of
@@ -217,26 +217,38 @@ type Proxy struct {
 //
 // Within an attempt, http.Transport may itself send an idempotent request
 // once more on a new connection to the same backend when a reused idle
-// connection fails; that stays one attempt.
+// connection fails. Each connection obtained by the transport counts
+// toward Attempts. No further retry follows a transport replay.
 type Retry struct {
 	// Attempts is the most attempts of a request, the first included;
-	// 0 means 2.
+	// 0 means 2. This bounds retries by the proxy. It cannot stop
+	// http.Transport from retrying internally.
 	Attempts int
+	// Observe runs after each round trip, including the final one and
+	// successful ones, before a retry is considered. Its request is
+	// the one passed to Pick. A nil Err means response headers arrived.
+	Observe func(*http.Request, Attempt)
 	// MaxBodyBytes is the most request body bytes kept to send again,
 	// read as they are sent, never ahead. 0 keeps none: a request with a
 	// body is retried only before any of it was sent.
 	MaxBodyBytes int64
 }
 
-// Attempt is a failed attempt of a request, for Proxy.Pick.
+// Attempt describes one round trip. Proxy.Pick sees only failures.
 type Attempt struct {
 	// Key is what Pick returned for the attempt.
 	Key string
-	// Err is why it failed.
+	// Err is why it failed, nil on success.
 	Err error
+	// Sends counts connections obtained by the transport, including
+	// internal retries. Each might have received the request.
+	Sends uint32
 	// Sent reports that the attempt got a connection, so that the
 	// backend may have received the request.
 	Sent bool
+	// ResponseStarted reports response bytes observed by the transport,
+	// including a partial header or an informational response.
+	ResponseStarted bool
 }
 
 // Redirect answers with a redirect to the expansion of To.

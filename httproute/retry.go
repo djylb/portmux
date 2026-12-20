@@ -59,14 +59,18 @@ func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 			out.Body = ab
 		}
 		res, err := rs.roundTrip(out)
+		if err != nil && ab != nil {
+			ab.end()
+		}
+		a := tr.result(cur.key, err)
+		if p.Observe != nil {
+			p.observe(rs.in, a, res)
+		}
 		if err == nil {
 			return res, nil
 		}
-		if ab != nil {
-			ab.end()
-		}
-		failed = append(failed, Attempt{Key: cur.key, Err: err, Sent: tr.sent.Load()})
-		if len(failed) >= limit || !rs.retryable(req, err, tr, body) {
+		failed = append(failed, a)
+		if len(failed) >= limit || !rs.retryable(req, a, body) {
 			return nil, err
 		}
 		key := ""
@@ -87,18 +91,31 @@ func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 	}
 }
 
+// A panicking observer must not strand the transport's response.
+func (p *Retry) observe(req *http.Request, a Attempt, res *http.Response) {
+	defer func() {
+		if v := recover(); v != nil {
+			if res != nil && res.Body != nil {
+				_ = res.Body.Close()
+			}
+			panic(v)
+		}
+	}()
+	p.Observe(req, a)
+}
+
 // retryable reports whether a failed attempt of req may be sent again.
-func (rs *reqState) retryable(req *http.Request, err error, tr *attemptTrace, body *replayBody) bool {
-	if req.Context().Err() != nil || tr.started.Load() {
+func (rs *reqState) retryable(req *http.Request, a Attempt, body *replayBody) bool {
+	if req.Context().Err() != nil || a.ResponseStarted || a.Sends > 1 {
 		return false
 	}
-	if _, ok := errors.AsType[*StatusError](err); ok {
+	if _, ok := errors.AsType[*StatusError](a.Err); ok {
 		return false
 	}
 	if body != nil && !body.replayable() {
 		return false
 	}
-	return !tr.sent.Load() || idempotent(req)
+	return !a.Sent || idempotent(req)
 }
 
 // releaseRetry gives back the transports of the retries' keys.
@@ -124,13 +141,19 @@ func idempotent(r *http.Request) bool {
 // attemptTrace records what an attempt got from the transport, whose
 // goroutines call its hooks.
 type attemptTrace struct {
-	sent    atomic.Bool // a connection: the backend may have the request
-	started atomic.Bool // a 1xx response, which the client may have got
+	sends   atomic.Uint32 // a connection: the backend may have the request
+	started atomic.Bool   // a partial or complete response
+}
+
+func (t *attemptTrace) result(key string, err error) Attempt {
+	n := t.sends.Load()
+	return Attempt{Key: key, Err: err, Sent: n != 0, Sends: n, ResponseStarted: t.started.Load() || err == nil}
 }
 
 func (t *attemptTrace) trace() *httptrace.ClientTrace {
 	return &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { t.sent.Store(true) },
+		GotConn:              func(httptrace.GotConnInfo) { t.sends.Add(1) },
+		GotFirstResponseByte: func() { t.started.Store(true) },
 		Got1xxResponse: func(int, textproto.MIMEHeader) error {
 			t.started.Store(true)
 			return nil

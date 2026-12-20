@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"slices"
 	"strings"
 	"sync"
@@ -54,6 +55,12 @@ func newRetryGroup(t *testing.T) *retryGroup {
 				}
 				if _, err = io.Copy(io.Discard, req.Body); err == nil {
 					g.bad.Add(1)
+					switch req.URL.Query().Get("partial") {
+					case "head":
+						_, _ = io.WriteString(c, "H")
+					case "early":
+						_, _ = io.WriteString(c, "HTTP/1.1 103 Early Hints\r\n\r\n")
+					}
 				}
 			})
 		}
@@ -147,5 +154,51 @@ func TestRetryInvalid(t *testing.T) {
 		if err == nil {
 			t.Errorf("%+v built", *r)
 		}
+	}
+}
+
+func TestRetryResponseStarted(t *testing.T) {
+	checkLeaks(t)
+	g := newRetryGroup(t)
+	observed := make(chan Attempt, 4)
+	_, base := startRouter(t, Options{}, Config{Upstreams: []Upstream{g.up}, Routes: []Route{{Proxy: &Proxy{Upstream: "group", Pick: g.pick, Retry: &Retry{Observe: func(_ *http.Request, a Attempt) { observed <- a }}}}}})
+	c := client(t)
+	for _, part := range []string{"head", "early"} {
+		res, err := c.Get(base + "/?to=bad&partial=" + part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		select {
+		case a := <-observed:
+			if !a.ResponseStarted || !a.Sent || a.Sends != 1 || a.Err == nil {
+				t.Fatalf("%s: %+v", part, a)
+			}
+		default:
+			t.Fatal("unreported attempt")
+		}
+		if res.StatusCode != http.StatusBadGateway || g.good.Load() != 0 {
+			t.Fatalf("%s: replayed after response began, status=%d good=%d", part, res.StatusCode, g.good.Load())
+		}
+	}
+}
+
+func TestTransportReplay(t *testing.T) {
+	var tr attemptTrace
+	trace := tr.trace()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rs reqState
+	for i := range 2 {
+		trace.GotConn(httptrace.GotConnInfo{Reused: i == 0})
+		a := tr.result("key", io.EOF)
+		if !a.Sent || a.ResponseStarted || a.Sends != uint32(i+1) || rs.retryable(req, a, nil) != (i == 0) {
+			t.Fatalf("%+v", a)
+		}
+	}
+	if a := tr.result("key", nil); a.Sends != 2 || !a.ResponseStarted {
+		t.Fatalf("success: %+v", a)
 	}
 }
