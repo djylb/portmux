@@ -120,10 +120,10 @@ func TestMinecraftShortPing(t *testing.T) {
 			t.Fatal("nameless ping")
 		}
 		c, err := Peek(&memConn{data: mcLegacy}, Minecraft(), WithMaxSniffBytes(n))
-		_ = c.Close()
 		if !errors.Is(err, ErrNoMatch) {
 			t.Fatalf("limit %d: %v", n, err)
 		}
+		_ = c.Close()
 	}
 }
 
@@ -318,7 +318,6 @@ func TestMinecraftBehindProxy(t *testing.T) {
 	for _, data := range [][]byte{mcStatus, mcLegacy, mcFrame(778, "Play.?_o=other", 2)} {
 		c, index, err := p.Peek(&memConn{data: append(header, data...)})
 		if err != nil {
-			_ = c.Close()
 			t.Fatal(err)
 		}
 		buf := make([]byte, len(data))
