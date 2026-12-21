@@ -3,7 +3,7 @@ module github.com/djylb/portmux
 go 1.26
 
 require (
-	github.com/djylb/netx v0.0.0-20261221041807-04661905e869
+	github.com/djylb/netx v0.0.0-20261221043442-daa4ea1cb156
 	github.com/djylb/timeshim v0.0.0-20261220195132-5e55432e8dd1
 )
 
