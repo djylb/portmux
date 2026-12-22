@@ -222,7 +222,7 @@ func TestPeekUntilLimits(t *testing.T) {
 				}
 				// Reuse the same peeker. The first deadline must be gone and its
 				// timeout must not follow the saved prefix into the second call.
-				if _, err := io.WriteString(a, "cd"); err != nil {
+				if _, err = io.WriteString(a, "cd"); err != nil {
 					t.Fatal(err)
 				}
 				next, i, err := p.Peek(c)
@@ -267,7 +267,7 @@ func TestPeekUntilHandoff(t *testing.T) {
 		if err != nil || i != 0 || !time.Now().Equal(start) {
 			t.Fatalf("prefix: %d, %v at %v", i, err, time.Now())
 		}
-		if _, err := io.WriteString(a, " HTTP/1.1\r\nHost: example.org\r\n\r\n"); err != nil {
+		if _, err = io.WriteString(a, " HTTP/1.1\r\nHost: example.org\r\n\r\n"); err != nil {
 			t.Fatal(err)
 		}
 		second := NewPeeker([]Matcher{HTTP1()})
