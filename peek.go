@@ -83,16 +83,33 @@ func (p *Peeker) prepare(matchers []Matcher) {
 
 // Peek is PeekAny with the matchers and options of p. It panics without a
 // connection.
-func (p *Peeker) Peek(c net.Conn) (conn *Conn, index int, err error) {
+func (p *Peeker) Peek(c net.Conn) (*Conn, int, error) {
+	return p.PeekUntil(c, time.Time{})
+}
+
+// PeekUntil is Peek with an additional absolute deadline for this call.
+// The earlier of deadline and the sniff timeout applies. A zero deadline
+// adds no limit. An expired deadline returns the untouched connection
+// wrapped in a Conn, -1 and ErrSniffTimeout without reading or matching.
+// As with Peek, reads replay the sniffed bytes and any read deadline
+// installed by the peeker is cleared on return.
+func (p *Peeker) PeekUntil(c net.Conn, deadline time.Time) (conn *Conn, index int, err error) {
 	if c == nil {
 		panic("portmux: Peek needs a connection")
 	}
 	o := &p.opts
 	conn = &Conn{conn: c}
+	start := time.Now()
+	if !deadline.IsZero() && !start.Before(deadline) {
+		return conn, -1, ErrSniffTimeout
+	}
 	if p.prepareErr != nil {
 		return conn, -1, p.prepareErr
 	}
-	s := newSniffer(conn, o, time.Now())
+	s := newSniffer(conn, o, start)
+	if !deadline.IsZero() && (s.deadline.IsZero() || deadline.Before(s.deadline)) {
+		s.deadline = deadline
+	}
 	defer s.release()
 	defer func() {
 		if v := recover(); v != nil {

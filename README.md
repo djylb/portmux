@@ -900,12 +900,21 @@ routes that one before them hides entirely.
 |-----------------------------------------------------------------|-----------------------------------------------------------|
 | `Peek(c, m, sniffOpts...)`, `PeekAny(c, ms, sniffOpts...)`      | Sniff one connection, and tell which matcher took it      |
 | `NewPeeker(ms, sniffOpts...)`, `Peeker.Peek(c)`                 | `PeekAny` with its matchers prepared once                 |
+| `Peeker.PeekUntil(c, deadline)`                                 | Share a deadline across several peeks on one connection  |
 | `tlshello.Parse`, `httphead.ScanRequest`, `httphead.ParseHTTP2` | Parse the first bytes of a connection                     |
 | `httphead.CleanPath`, `httphead.HasPathPrefix`                  | Resolve request paths and compare them as routes do       |
 | `tlshello.Scanner`, `httphead.Scanner`, `httphead.HTTP2Scanner` | Parse as bytes arrive                                     |
 | `fingerprint.JA4`, `fingerprint.JA3`                            | Fingerprint a client's TLS library                        |
 | `hostmatch.Set`, `hostmatch.Map`, `ipmatch.Set`                 | Match host names and IP addresses as the routes do        |
 | `NewInput`, `ParseMatcher`                                      | Run matchers on bytes of your choice; read them from text |
+
+Pass the same absolute deadline to each `PeekUntil` call, for example
+before and after a TLS handshake. Each call stops at the earlier of that
+deadline and its own sniff timeout. A zero deadline is equivalent to
+`Peek`. An expired deadline returns `ErrSniffTimeout` without reading.
+Use the returned `*Conn` for the next step, even on a miss or timeout,
+to replay the bytes already read. Both methods clear any read deadline
+they set. Bound the handshake separately.
 
 Parsers return `io.ErrUnexpectedEOF` while the bytes are incomplete.
 `tlshello` reports invalid input with `ErrInvalid`. For HTTP,

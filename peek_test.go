@@ -9,8 +9,10 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/djylb/netx/memnet"
 	"github.com/djylb/netx/proxyproto"
 	"github.com/djylb/portmux/internal/testutil"
 )
@@ -189,4 +191,89 @@ func TestNewInputParsesIncrementally(t *testing.T) {
 	if got := HTTP1().Match(in); got != NoMatch {
 		t.Fatalf("final partial head: %v", got)
 	}
+}
+
+func TestPeekUntilLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		timeout, outer, want time.Duration
+	}{
+		{"outer", 2 * time.Second, time.Second, time.Second},
+		{"peeker", time.Second, 2 * time.Second, time.Second},
+		{"outer only", 0, time.Second, time.Second},
+		{"peeker only", time.Second, 0, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				a, b := memnet.Pipe()
+				defer func() { _ = a.Close(); _ = b.Close() }()
+				p := NewPeeker([]Matcher{Prefix("abc")}, WithSniffTimeout(tc.timeout))
+				if _, err := io.WriteString(a, "ab"); err != nil {
+					t.Fatal(err)
+				}
+				start := time.Now()
+				var deadline time.Time
+				if tc.outer != 0 {
+					deadline = start.Add(tc.outer)
+				}
+				c, i, err := p.PeekUntil(b, deadline)
+				if !errors.Is(err, ErrSniffTimeout) || i != -1 || time.Since(start) != tc.want {
+					t.Fatalf("index %d, error %v after %v, want timeout after %v", i, err, time.Since(start), tc.want)
+				}
+				// Reuse the same peeker. The first deadline must be gone and its
+				// timeout must not follow the saved prefix into the second call.
+				if _, err := io.WriteString(a, "cd"); err != nil {
+					t.Fatal(err)
+				}
+				next, i, err := p.Peek(c)
+				if err != nil || i != 0 {
+					t.Fatalf("second peek: %d, %v", i, err)
+				}
+				if got := string(readN(t, next, 4)); got != "abcd" {
+					t.Fatalf("replay %q", got)
+				}
+			})
+		})
+	}
+}
+
+func TestPeekUntilExpired(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := NewPeeker([]Matcher{AnyBytes()})
+		for _, deadline := range []time.Time{time.Now(), time.Now().Add(-time.Second)} {
+			raw := &memConn{data: []byte("abc")}
+			c, i, err := p.PeekUntil(raw, deadline)
+			if !errors.Is(err, ErrSniffTimeout) || i != -1 || len(c.Unread()) != 0 || raw.off != 0 {
+				t.Fatalf("expired: index %d, error %v, unread %q, consumed %d", i, err, c.Unread(), raw.off)
+			}
+			if got := string(readN(t, c, 3)); got != "abc" {
+				t.Fatalf("read %q", got)
+			}
+		}
+	})
+}
+
+func TestPeekUntilHandoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := memnet.Pipe()
+		defer func() { _ = a.Close(); _ = b.Close() }()
+		start := time.Now()
+		deadline := start.Add(time.Second)
+		if _, err := io.WriteString(a, "GET /"); err != nil {
+			t.Fatal(err)
+		}
+		first := NewPeeker([]Matcher{Prefix("GET ")})
+		c, i, err := first.PeekUntil(b, deadline)
+		if err != nil || i != 0 || !time.Now().Equal(start) {
+			t.Fatalf("prefix: %d, %v at %v", i, err, time.Now())
+		}
+		if _, err := io.WriteString(a, " HTTP/1.1\r\nHost: example.org\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		second := NewPeeker([]Matcher{HTTP1()})
+		next, i, err := second.PeekUntil(c, deadline)
+		if err != nil || i != 0 || next.HTTPRequest() == nil || next.HTTPRequest().Path != "/" {
+			t.Fatalf("head: %d, %v", i, err)
+		}
+	})
 }
