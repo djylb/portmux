@@ -297,6 +297,19 @@ func modifyResponse(res *http.Response) error {
 	if err := rt.rewriter.ModifyResponse(res); err != nil {
 		return err
 	}
+	if rt.modify != nil {
+		before := res.StatusCode
+		rs.modify(rs.in, res)
+		if res.StatusCode != before && bodyAllowed(res.StatusCode) != bodyAllowed(before) {
+			// The length was that of no body, or of one that is not sent.
+			res.Header.Del("Content-Length")
+			if !bodyAllowed(res.StatusCode) {
+				_ = res.Body.Close()
+				res.Body, res.ContentLength, res.Trailer = http.NoBody, 0, nil
+				res.Header.Del("Trailer")
+			}
+		}
+	}
 	if rt.proxy.InterceptErrors && res.StatusCode >= 400 {
 		if pg := rs.errorPage(res.StatusCode); pg != nil {
 			body := pg.render(rs.context(res.Request, res.StatusCode, res.Header))
@@ -853,17 +866,34 @@ func (respondHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	respond(w, req, rs, status, r.Body)
 }
 
-// respond applies the route's response rules, which may change the status,
-// and writes the response.
+// modify runs the route's ModifyResponse and keeps the status if the new one
+// cannot be sent.
+func (rs *reqState) modify(req *http.Request, res *http.Response) {
+	before := res.StatusCode
+	rs.route.modify(req, res)
+	switch after := res.StatusCode; {
+	case after == before:
+	case before == http.StatusSwitchingProtocols:
+		res.StatusCode = before
+	case after < 200 || after > 999:
+		res.StatusCode = before
+		rs.router.opts.ErrorLog.Printf("httproute: route %q: ModifyResponse set status %d", rs.route.name, after)
+	}
+}
+
+// respond applies the route's response rules and ModifyResponse, and writes
+// the response.
 func respond(w http.ResponseWriter, req *http.Request, rs *reqState, status int, body []byte) {
-	if rules := rs.route.response; len(rules) > 0 {
-		h := w.Header()
-		c := &httprewrite.Context{Request: req, Client: rs.client, Data: rs,
-			Response: &http.Response{StatusCode: status, Header: h, Request: req}}
-		if err := httprewrite.ApplyHeader(h, rules, c); err != nil {
-			rs.router.opts.ErrorLog.Printf("httproute: route %q: %v", rs.route.name, err)
+	if rt := rs.route; len(rt.response) > 0 || rt.modify != nil {
+		res := &http.Response{StatusCode: status, Header: w.Header(), Request: req}
+		c := &httprewrite.Context{Request: req, Client: rs.client, Data: rs, Response: res}
+		if err := httprewrite.ApplyHeader(res.Header, rt.response, c); err != nil {
+			rs.router.opts.ErrorLog.Printf("httproute: route %q: %v", rt.name, err)
 		}
-		status = c.Response.StatusCode
+		if rt.modify != nil {
+			rs.modify(req, res)
+			status = res.StatusCode
+		}
 	}
 	if bodyAllowed(status) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))

@@ -103,9 +103,17 @@ type Route struct {
 	// rewrites the host. Compile them with Vars.
 	RequestHeaders []httprewrite.Rule
 	// ResponseHeaders change the responses of the route's action, after
-	// a Proxy's Redirects; error responses are not changed. A variable of
-	// a rule may also set the StatusCode of its Context's Response.
+	// a Proxy's Redirects; error responses are not changed.
 	ResponseHeaders []httprewrite.Rule
+	// ModifyResponse, if set, runs once on the response of the route's
+	// action, after ResponseHeaders and before the InterceptErrors of a
+	// Proxy; error responses are not changed. It may change the Header and
+	// the StatusCode of res, to 200 through 999: another value is logged
+	// and the status stays, as does that of a 101 response. A body that the
+	// new status does not allow is dropped. The Body of res belongs to the
+	// router, and it is nil for a Redirect and a Respond. r is the client's
+	// request; ModifyResponse must keep neither argument.
+	ModifyResponse func(r *http.Request, res *http.Response)
 	// ErrorPages answer the route's errors, before those of the Config.
 	ErrorPages map[int]ErrorPage
 	// MaxRequestBody limits bytes read from request bodies. An excessive known

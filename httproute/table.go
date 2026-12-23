@@ -60,6 +60,7 @@ type route struct {
 	respond  *Respond
 	pages    map[int]*page
 	response []httprewrite.Rule
+	modify   func(*http.Request, *http.Response)
 	rewriter *httprewrite.Rewriter
 	handler  http.Handler // the action, wrapped
 	order    int          // in the Config, or as With added it; breaks ties
@@ -566,7 +567,7 @@ func (cm *common) compile(r *Route, upstreams *pmap.Builder[upstreamEntry]) (com
 	}()
 	rt := &route{name: r.Name, path: r.Path, exact: r.Exact, ci: r.CaseInsensitivePath,
 		methods: r.Methods, https: r.RedirectHTTPS, maxBody: r.MaxRequestBody,
-		idle: r.UpgradeIdleTimeout, response: r.ResponseHeaders}
+		idle: r.UpgradeIdleTimeout, response: r.ResponseHeaders, modify: r.ModifyResponse}
 	if r.PathRegexp != "" {
 		if r.Path != "" || r.Exact {
 			return nil, invalid("PathRegexp with Path or Exact")

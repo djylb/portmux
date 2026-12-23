@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,33 +44,158 @@ func TestErrorPageVariables(t *testing.T) {
 	}
 }
 
-// A response rule can change the status of a fixed answer, whose body goes
-// when the new status has none.
-func TestResponseRuleStatus(t *testing.T) {
+// ModifyResponse can change the status of every action. The body follows the
+// new status, and a status that cannot be sent is not used.
+func TestModifyResponse(t *testing.T) {
 	checkLeaks(t)
-	status := func(code int) []httprewrite.Rule {
-		return []httprewrite.Rule{{Name: "X-Status", Value: httprewrite.MustCompile("${status_to}", httprewrite.Vars{
-			"status_to": func(dst []byte, c *httprewrite.Context) []byte {
-				c.Response.StatusCode = code
-				return append(dst, "set"...)
-			},
-		})}}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cached" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = io.WriteString(w, "backend")
+	}))
+	t.Cleanup(backend.Close)
+	set := func(code int) func(*http.Request, *http.Response) {
+		return func(r *http.Request, res *http.Response) {
+			res.StatusCode = code
+			res.Header.Set("X-Path", r.URL.Path)
+		}
 	}
-	_, base := startRouter(t, Options{}, Config{Routes: []Route{
-		{Path: "/a", Respond: okRespond, ResponseHeaders: status(http.StatusNotFound)},
-		{Path: "/b", Respond: okRespond, ResponseHeaders: status(http.StatusNoContent)},
-	}})
-	for path, want := range map[string]int{"/a": http.StatusNotFound, "/b": http.StatusNoContent} {
-		_, r := rawRequest(t, base, "GET "+path+" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+	proxy := &Proxy{Upstream: "b"}
+	_, base := startRouter(t, Options{}, Config{
+		Upstreams: []Upstream{{Name: "b", Addr: strings.TrimPrefix(backend.URL, "http://")}},
+		Routes: []Route{
+			{Path: "/fixed", Respond: okRespond, ModifyResponse: set(404)},
+			{Path: "/fixed-empty", Respond: okRespond, ModifyResponse: set(204)},
+			{Path: "/fixed-bad", Respond: okRespond, ModifyResponse: set(42)},
+			{Path: "/proxy", Proxy: proxy, ModifyResponse: set(503)},
+			{Path: "/proxy-empty", Proxy: proxy, ModifyResponse: set(204)},
+			{Path: "/proxy-bad", Proxy: proxy, ModifyResponse: set(0)},
+			{Path: "/cached", Proxy: proxy, ModifyResponse: set(200)},
+		},
+	})
+	for _, tc := range []struct {
+		path string
+		code int
+		body bool
+	}{
+		{"/fixed", 404, true}, {"/fixed-empty", 204, false}, {"/fixed-bad", 200, true},
+		{"/proxy", 503, true}, {"/proxy-empty", 204, false}, {"/proxy-bad", 200, true}, {"/cached", 200, false},
+	} {
+		_, r := rawRequest(t, base, "GET "+tc.path+" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
 		res, err := http.ReadResponse(r, nil)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(tc.path, err)
 		}
 		body, err := io.ReadAll(res.Body)
 		_ = res.Body.Close()
-		if err != nil || res.StatusCode != want || res.Header.Get("X-Status") != "set" || (len(body) == 0) != (want == http.StatusNoContent) {
-			t.Errorf("%s: %d %v %q %v", path, res.StatusCode, res.Header, body, err)
+		if err != nil || res.StatusCode != tc.code || res.Header.Get("X-Path") != tc.path || (len(body) != 0) != tc.body {
+			t.Errorf("%s: %d %v %q %v", tc.path, res.StatusCode, res.Header, body, err)
 		}
+	}
+}
+
+// The hook runs after a proxy's Redirects and the response rules and before
+// the error pages. It leaves an unusual backend status, a 101 upgrade and
+// trailers as they are.
+func TestModifyResponseOrder(t *testing.T) {
+	checkLeaks(t)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/order":
+			w.Header().Set("Location", "http://backend.example/x")
+			w.WriteHeader(http.StatusFound)
+		case "/odd":
+			w.WriteHeader(999)
+		case "/trailer":
+			w.Header().Set("Trailer", "X-Sum")
+			_, _ = io.WriteString(w, "hello")
+			w.Header().Set("X-Sum", "5")
+		case "/up":
+			c, rw, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer func() { _ = c.Close() }()
+			_, _ = io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+			line, _ := rw.ReadString('\n')
+			_, _ = io.WriteString(c, "echo "+line)
+		}
+	}))
+	t.Cleanup(backend.Close)
+	var seen []string
+	proxy := func() *Proxy {
+		return &Proxy{Upstream: "b", InterceptErrors: true, Redirects: []httprewrite.Redirect{{From: "http://backend.example", To: httprewrite.MustCompile("https://public.example", nil)}}}
+	}
+	mark := func(_ *http.Request, res *http.Response) { res.Header.Set("X-Hook", "1") }
+	_, base := startRouter(t, Options{}, Config{
+		Upstreams: []Upstream{{Name: "b", Addr: strings.TrimPrefix(backend.URL, "http://")}},
+		Routes: []Route{
+			{Path: "/order", Proxy: proxy(), ResponseHeaders: rules(t, "X-Rule: rule"), ErrorPages: map[int]ErrorPage{503: {Body: []byte("page")}},
+				ModifyResponse: func(_ *http.Request, res *http.Response) {
+					seen = append(seen, res.Header.Get("Location"), res.Header.Get("X-Rule"))
+					res.StatusCode = http.StatusServiceUnavailable
+				}},
+			{Path: "/odd", Proxy: proxy(), ModifyResponse: mark},
+			{Path: "/trailer", Proxy: proxy(), ModifyResponse: mark},
+			{Path: "/up", Proxy: proxy(), ModifyResponse: func(r *http.Request, res *http.Response) {
+				mark(r, res)
+				res.StatusCode = http.StatusOK
+			}},
+		},
+	})
+	get := func(path string) (*http.Response, string) {
+		_, r := rawRequest(t, base, "GET "+path+" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+		res, err := http.ReadResponse(r, nil)
+		if err != nil {
+			t.Fatal(path, err)
+		}
+		body, err := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if err != nil {
+			t.Fatal(path, err)
+		}
+		return res, string(body)
+	}
+	if res, body := get("/order"); res.StatusCode != http.StatusServiceUnavailable || body != "page" || !slices.Equal(seen, []string{"https://public.example/x", "rule"}) {
+		t.Errorf("order: %d %q, hook saw %q", res.StatusCode, body, seen)
+	}
+	if res, _ := get("/odd"); res.StatusCode != 999 || res.Header.Get("X-Hook") != "1" {
+		t.Errorf("odd status: %d %v", res.StatusCode, res.Header)
+	}
+	if res, body := get("/trailer"); body != "hello" || res.Header.Get("X-Hook") != "1" || res.Trailer.Get("X-Sum") != "5" {
+		t.Errorf("trailer: %q %v %v", body, res.Header, res.Trailer)
+	}
+	c, r := rawRequest(t, base, "GET /up HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+	res, err := http.ReadResponse(r, nil)
+	if err != nil || res.StatusCode != http.StatusSwitchingProtocols || res.Header.Get("X-Hook") != "1" {
+		t.Fatalf("upgrade: %v %v", res, err)
+	}
+	_ = res.Body.Close()
+	if _, err := io.WriteString(c, "hi\n"); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); err != nil || line != "echo hi\n" {
+		t.Errorf("upgraded stream: %q %v", line, err)
+	}
+}
+
+type discardResponse struct{ h http.Header }
+
+func (w discardResponse) Header() http.Header         { return w.h }
+func (w discardResponse) Write(b []byte) (int, error) { return len(b), nil }
+func (w discardResponse) WriteHeader(int)             {}
+
+// A route without response rules and hook allocates nothing for them.
+func TestRespondAllocs(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	var w http.ResponseWriter = discardResponse{http.Header{}}
+	rs, body := &reqState{route: &route{}}, []byte("ok")
+	want := testing.AllocsPerRun(100, func() { w.Header().Set("Content-Length", strconv.Itoa(len(body))) })
+	if got := testing.AllocsPerRun(100, func() { respond(w, req, rs, http.StatusOK, body) }); got > want {
+		t.Errorf("%v allocations, want %v", got, want)
 	}
 }
 
