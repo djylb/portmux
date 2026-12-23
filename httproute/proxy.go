@@ -853,7 +853,8 @@ func (respondHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	respond(w, req, rs, status, r.Body)
 }
 
-// respond applies the route's response rules and writes the response.
+// respond applies the route's response rules, which may change the status,
+// and writes the response.
 func respond(w http.ResponseWriter, req *http.Request, rs *reqState, status int, body []byte) {
 	if rules := rs.route.response; len(rules) > 0 {
 		h := w.Header()
@@ -862,6 +863,7 @@ func respond(w http.ResponseWriter, req *http.Request, rs *reqState, status int,
 		if err := httprewrite.ApplyHeader(h, rules, c); err != nil {
 			rs.router.opts.ErrorLog.Printf("httproute: route %q: %v", rs.route.name, err)
 		}
+		status = c.Response.StatusCode
 	}
 	if bodyAllowed(status) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))

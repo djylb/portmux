@@ -103,7 +103,8 @@ type Route struct {
 	// rewrites the host. Compile them with Vars.
 	RequestHeaders []httprewrite.Rule
 	// ResponseHeaders change the responses of the route's action, after
-	// a Proxy's Redirects; error responses are not changed.
+	// a Proxy's Redirects; error responses are not changed. A variable of
+	// a rule may also set the StatusCode of its Context's Response.
 	ResponseHeaders []httprewrite.Rule
 	// ErrorPages answer the route's errors, before those of the Config.
 	ErrorPages map[int]ErrorPage

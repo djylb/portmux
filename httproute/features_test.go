@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/djylb/netx/forwarded"
+	"github.com/djylb/netx/httprewrite"
 	"github.com/djylb/netx/proxyproto"
 	"github.com/djylb/timeshim"
 )
@@ -38,6 +39,36 @@ func TestErrorPageVariables(t *testing.T) {
 	}
 	if _, err := Build(Config{ErrorPages: map[int]ErrorPage{500: {Body: []byte("${nope}")}}}); !errors.Is(err, ErrInvalidConfig) {
 		t.Errorf("unknown variable: %v", err)
+	}
+}
+
+// A response rule can change the status of a fixed answer, whose body goes
+// when the new status has none.
+func TestResponseRuleStatus(t *testing.T) {
+	checkLeaks(t)
+	status := func(code int) []httprewrite.Rule {
+		return []httprewrite.Rule{{Name: "X-Status", Value: httprewrite.MustCompile("${status_to}", httprewrite.Vars{
+			"status_to": func(dst []byte, c *httprewrite.Context) []byte {
+				c.Response.StatusCode = code
+				return append(dst, "set"...)
+			},
+		})}}
+	}
+	_, base := startRouter(t, Options{}, Config{Routes: []Route{
+		{Path: "/a", Respond: okRespond, ResponseHeaders: status(http.StatusNotFound)},
+		{Path: "/b", Respond: okRespond, ResponseHeaders: status(http.StatusNoContent)},
+	}})
+	for path, want := range map[string]int{"/a": http.StatusNotFound, "/b": http.StatusNoContent} {
+		_, r := rawRequest(t, base, "GET "+path+" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+		res, err := http.ReadResponse(r, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if err != nil || res.StatusCode != want || res.Header.Get("X-Status") != "set" || (len(body) == 0) != (want == http.StatusNoContent) {
+			t.Errorf("%s: %d %v %q %v", path, res.StatusCode, res.Header, body, err)
+		}
 	}
 }
 
