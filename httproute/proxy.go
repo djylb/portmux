@@ -784,6 +784,8 @@ func callDial(ctx context.Context, up *upstream, rs *reqState) (c net.Conn, err 
 			c, err = nil, fmt.Errorf("%w: upstream %q: %w", errDialPanic, up.Name, portmux.NewPanicError(p))
 		}
 	}()
+	rs.dialing.Add(1)
+	defer rs.dialing.Add(-1)
 	key, _ := rs.attemptOf(ctx)
 	c, err = up.Dial(ctx, DialInfo{
 		Upstream: up.Name,

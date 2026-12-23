@@ -47,7 +47,7 @@ func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 	var failed []Attempt
 	cur := &attempt{key: rs.key, keyed: rs.keyed}
 	for {
-		tr := &attemptTrace{}
+		tr := &attemptTrace{dialing: &rs.dialing}
 		ctx := httptrace.WithClientTrace(req.Context(), tr.trace())
 		if len(failed) > 0 {
 			ctx = context.WithValue(ctx, attemptKey{}, cur)
@@ -111,7 +111,7 @@ func (p *Retry) observe(req *http.Request, a Attempt, res *http.Response) {
 
 // retryable reports whether a failed attempt of req may be sent again.
 func (rs *reqState) retryable(req *http.Request, a Attempt, body *replayBody) bool {
-	if req.Context().Err() != nil || a.ResponseStarted || a.Sends > 1 {
+	if req.Context().Err() != nil || a.ResponseStarted || a.Sent && a.Sends > 1 {
 		return false
 	}
 	if _, ok := errors.AsType[*StatusError](a.Err); ok {
@@ -132,7 +132,7 @@ func (rs *reqState) releaseRetry() {
 }
 
 // idempotent reports whether a request may be sent again after it may
-// have reached a backend, as http.Transport decides it.
+// have reached a backend.
 func idempotent(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace, http.MethodPut, http.MethodDelete:
@@ -146,18 +146,31 @@ func idempotent(r *http.Request) bool {
 // attemptTrace records what an attempt got from the transport, whose
 // goroutines call its hooks.
 type attemptTrace struct {
-	sends   atomic.Uint32 // a connection: the backend may have the request
+	sends   atomic.Uint32 // connections obtained
+	sent    atomic.Bool   // on a connection that the transport has not given up
 	started atomic.Bool   // a partial or complete response
+	dialing *atomic.Int32 // the request's running calls of Upstream.Dial
 }
 
 func (t *attemptTrace) result(key string, err error) Attempt {
-	n := t.sends.Load()
-	return Attempt{Key: key, Err: err, Sent: n != 0, Sends: n, ResponseStarted: t.started.Load() || err == nil}
+	return Attempt{Key: key, Err: err, Sent: t.sent.Load(), Sends: t.sends.Load(), ResponseStarted: t.started.Load() || err == nil}
 }
 
 func (t *attemptTrace) trace() *httptrace.ClientTrace {
 	return &httptrace.ClientTrace{
-		GotConn:              func(httptrace.GotConnInfo) { t.sends.Add(1) },
+		// The transport asks for another connection only once it has
+		// decided that the request may be sent again. During a Dial the
+		// call may be about an HTTP request of the Dial's own, which has
+		// the hooks from its context, and withdraws nothing.
+		GetConn: func(string) {
+			if t.dialing.Load() == 0 {
+				t.sent.Store(false)
+			}
+		},
+		GotConn: func(httptrace.GotConnInfo) {
+			t.sends.Add(1)
+			t.sent.Store(true)
+		},
 		GotFirstResponseByte: func() { t.started.Store(true) },
 		Got1xxResponse: func(int, textproto.MIMEHeader) error {
 			t.started.Store(true)

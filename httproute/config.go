@@ -216,19 +216,20 @@ type Proxy struct {
 //
 // An attempt is retried only when it failed without a response: the
 // transport observed no response byte (even a partial header or 1xx), and
-// the client is still waiting. An attempt that got no connection never
-// reached a backend and is retried for any method. One that got a
-// connection may have, and is retried only for the idempotent methods of
+// the client is still waiting. An attempt that was not sent (see
+// Attempt.Sent) is retried for any method. One that was sent may have
+// reached the backend, and is retried only for the idempotent methods of
 // RFC 9110 (GET, HEAD, OPTIONS, TRACE, PUT and DELETE) or for a request
-// with an Idempotency-Key or X-Idempotency-Key field, as http.Transport
-// decides. A *StatusError from Upstream.Dial is an answer, not a failure,
-// and is never retried. A body is sent again only while what was read of
-// it fits MaxBodyBytes.
+// with an Idempotency-Key or X-Idempotency-Key field. A *StatusError from
+// Upstream.Dial is an answer, not a failure, and is never retried. A body
+// is sent again only while what was read of it fits MaxBodyBytes.
 //
-// Within an attempt, http.Transport may itself send an idempotent request
-// once more on a new connection to the same backend when a reused idle
-// connection fails. Each connection obtained by the transport counts
-// toward Attempts. No further retry follows a transport replay.
+// Within an attempt, http.Transport itself moves a request to another
+// connection to the same backend when a reused one fails and it judges the
+// request resendable: nothing of it was written, the backend refused it
+// unprocessed, or it has no body and is a GET, HEAD, OPTIONS or TRACE or
+// has one of the key fields. A request that it sent again this way and that
+// fails once more after it was sent is not retried.
 type Retry struct {
 	// Attempts is the most attempts of a request, the first included;
 	// 0 means 2. This bounds retries by the proxy. It cannot stop
@@ -264,11 +265,15 @@ type Attempt struct {
 	Key string
 	// Err is why it failed, nil on success.
 	Err error
-	// Sends counts connections obtained by the transport, including
-	// internal retries. Each might have received the request.
+	// Sends counts the connections the transport obtained for the
+	// attempt, those it gave up included.
 	Sends uint32
-	// Sent reports that the attempt got a connection, so that the
-	// backend may have received the request.
+	// Sent reports that the attempt ended on a connection, so that the
+	// backend may have received the request. It is false when the attempt
+	// got no connection, and also when the transport gave up a reused one
+	// and got no other: it had then judged the request resendable (see
+	// Retry), although for the methods and fields named there the backend
+	// may have received a copy.
 	Sent bool
 	// ResponseStarted reports response bytes observed by the transport,
 	// including a partial header or an informational response.

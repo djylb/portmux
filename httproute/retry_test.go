@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 )
 
@@ -183,22 +184,153 @@ func TestRetryResponseStarted(t *testing.T) {
 	}
 }
 
+// When http.Transport gives up a reused connection and gets no other, the
+// next backend is tried; a copy sent on the last connection still counts.
 func TestTransportReplay(t *testing.T) {
-	var tr attemptTrace
+	const idle, lost = "idle", "lost"
+	for _, tc := range []struct {
+		name, method, body string
+		end                string // idle: the connection is dead before the request; lost: the backend closes it on the request
+		want               string // the backend that answers
+		conns              int    // idle connections
+		sends              uint32
+		redial, key, sent  bool
+	}{
+		{name: "GET idle", method: "GET", end: idle, conns: 1, want: "backup", sends: 1},
+		{name: "GET two idle", method: "GET", end: idle, conns: 2, want: "backup", sends: 2},
+		{name: "GET lost", method: "GET", end: lost, conns: 1, want: "backup", sends: 1},
+		{name: "GET lost twice", method: "GET", end: lost, conns: 1, redial: true, sends: 2, sent: true},
+		{name: "POST idle", method: "POST", end: idle, conns: 1, want: "backup", sends: 1},
+		{name: "POST body idle", method: "POST", body: "b", end: idle, conns: 1, sends: 1, sent: true},
+		{name: "POST lost", method: "POST", end: lost, conns: 1, sends: 1, sent: true},
+		{name: "POST keyed lost", method: "POST", end: lost, conns: 1, key: true, want: "backup", sends: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkLeaks(t)
+			var warm sync.WaitGroup // holds each warming request until all have a connection
+			warm.Add(tc.conns)
+			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/warm" {
+					warm.Done()
+					warm.Wait()
+					return
+				}
+				c, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_ = c.Close()
+			}))
+			t.Cleanup(primary.Close)
+			backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "backup") }))
+			t.Cleanup(backup.Close)
+			var warmed atomic.Bool
+			up := Upstream{Name: "group", Dial: func(ctx context.Context, d DialInfo) (net.Conn, error) {
+				addr := backup.Listener.Addr().String()
+				if d.Key == "primary" {
+					if warmed.Load() && !tc.redial {
+						return nil, errors.New("refused")
+					}
+					addr = primary.Listener.Addr().String()
+				}
+				var dl net.Dialer
+				c, err := dl.DialContext(ctx, "tcp", addr)
+				if err != nil {
+					return nil, err
+				}
+				if d.Key == "primary" && tc.end == idle {
+					c = &deadConn{Conn: c, dead: &warmed}
+				}
+				return c, nil
+			}}
+			var attempts []Attempt
+			tab, err := Build(Config{Upstreams: []Upstream{up}, Routes: []Route{{Proxy: &Proxy{
+				Upstream: "group",
+				Pick: func(_ *http.Request, failed []Attempt) (string, error) {
+					if len(failed) == 0 {
+						return "primary", nil
+					}
+					return "backup", nil
+				},
+				Retry: &Retry{MaxBodyBytes: 8, Observe: func(r *http.Request, a Attempt) {
+					if r.URL.Path != "/warm" {
+						attempts = append(attempts, a)
+					}
+				}},
+			}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := New(Options{})
+			t.Cleanup(func() { _ = r.Close() })
+			if err = r.Update(tab); err != nil {
+				t.Fatal(err)
+			}
+			// ServeHTTP returns after the transport has put the connection back.
+			serve := func(method, path, body string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(method, path, strings.NewReader(body))
+				if tc.key {
+					req.Header.Set("Idempotency-Key", "1")
+				}
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				return w
+			}
+			var wg sync.WaitGroup
+			for range tc.conns {
+				wg.Go(func() {
+					if w := serve("GET", "/warm", ""); w.Code != http.StatusOK {
+						t.Errorf("warming: %d", w.Code)
+					}
+				})
+			}
+			wg.Wait()
+			warmed.Store(true)
+			w := serve(tc.method, "/", tc.body)
+			if tc.want == "" && w.Code != http.StatusBadGateway || tc.want != "" && w.Body.String() != tc.want {
+				t.Errorf("%d %q, want %q", w.Code, w.Body, tc.want)
+			}
+			if n := map[bool]int{true: 1, false: 2}[tc.want == ""]; len(attempts) != n {
+				t.Fatalf("%d attempts, want %d: %+v", len(attempts), n, attempts)
+			}
+			if a := attempts[0]; a.Key != "primary" || a.Sends != tc.sends || a.Sent != tc.sent || a.ResponseStarted || a.Err == nil {
+				t.Errorf("%+v, want Sends %d, Sent %v", a, tc.sends, tc.sent)
+			}
+		})
+	}
+}
+
+// deadConn fails writes once dead is set, as a connection does that the
+// backend has reset.
+type deadConn struct {
+	net.Conn
+	dead *atomic.Bool
+}
+
+func (c *deadConn) Write(p []byte) (int, error) {
+	if c.dead.Load() {
+		return 0, syscall.ECONNRESET
+	}
+	return c.Conn.Write(p)
+}
+
+// An HTTP request that a Dial makes with its context, while the attempt
+// was sent on another connection, does not make the attempt unsent.
+func TestDialOwnRequest(t *testing.T) {
+	var dialing atomic.Int32
+	tr := attemptTrace{dialing: &dialing}
 	trace := tr.trace()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-	if err != nil {
-		t.Fatal(err)
+	trace.GetConn("a:80")
+	trace.GotConn(httptrace.GotConnInfo{})
+	dialing.Add(1)
+	trace.GetConn("b:80")
+	if a := tr.result("", errors.ErrUnsupported); !a.Sent {
+		t.Errorf("during a dial: %+v", a)
 	}
-	var rs reqState
-	for i := range 2 {
-		trace.GotConn(httptrace.GotConnInfo{Reused: i == 0})
-		a := tr.result("key", io.EOF)
-		if !a.Sent || a.ResponseStarted || a.Sends != uint32(i+1) || rs.retryable(req, a, nil) != (i == 0) {
-			t.Fatalf("%+v", a)
-		}
-	}
-	if a := tr.result("key", nil); a.Sends != 2 || !a.ResponseStarted {
-		t.Fatalf("success: %+v", a)
+	dialing.Add(-1)
+	trace.GetConn("a:80")
+	if a := tr.result("", errors.ErrUnsupported); a.Sent || a.Sends != 1 {
+		t.Errorf("after the dial: %+v", a)
 	}
 }
