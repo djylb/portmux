@@ -67,8 +67,8 @@ func (proxyHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			defer rs.transport.releaseRequest(rs.keyed)
 		}
 	}
+	rs.in = req
 	if rs.route.proxy.Retry != nil {
-		rs.in = req
 		defer rs.releaseRetry()
 	}
 	filterUpgrade(req, rs.route)
@@ -135,20 +135,46 @@ func rewrite(pr *httputil.ProxyRequest) {
 	if err := rt.rewriter.Rewrite(pr); err != nil {
 		rs.router.opts.ErrorLog.Printf("httproute: route %q: %v", rt.name, err)
 	}
-	if up.TLS != nil && up.serverName == "" {
-		// The server name is the outgoing Host's; the URL's host carries
-		// it to the dial and keeps a pool per name.
-		host := pr.Out.Host
-		if host == "" {
-			host = pr.In.Host
-		}
-		if name := hostmatch.SplitHost(host); name != "" {
-			if strings.IndexByte(name, ':') >= 0 {
-				name = "[" + name + "]"
-			}
-			u.Host = name
-		}
+	nameServer(up, pr.Out, pr.In)
+}
+
+// nameServer sets the TLS server name of out to its Host when the upstream
+// has none: the URL's host carries it to the dial and keeps a pool per name.
+func nameServer(up *upstream, out, in *http.Request) {
+	if up.TLS == nil || up.serverName != "" {
+		return
 	}
+	host := out.Host
+	if host == "" {
+		host = in.Host
+	}
+	if name := hostmatch.SplitHost(host); name != "" {
+		if strings.IndexByte(name, ':') >= 0 {
+			name = "[" + name + "]"
+		}
+		out.URL.Host = name
+	}
+}
+
+// prepare returns the request that attempt n sends to the backend of key:
+// req, or the copy that Proxy.Prepare changed. It closes the body when
+// Prepare fails, as a round trip would.
+func (rs *reqState) prepare(req *http.Request, key string, n int) (*http.Request, error) {
+	f := rs.route.proxy.Prepare
+	if f == nil {
+		return req, nil
+	}
+	out := req.WithContext(req.Context())
+	u := *req.URL
+	out.URL, out.Header = &u, req.Header.Clone()
+	if err := f(Outbound{In: rs.in, Out: out, Key: key, Attempt: n}); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	nameServer(rs.up, out, rs.in)
+	return out, nil
 }
 
 // replacePath replaces the route's path at the start of the request path,
@@ -233,7 +259,11 @@ func (roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if r := rs.route.proxy.Retry; r != nil && rs.in != nil {
 		return rs.retry(req, r)
 	}
-	return rs.roundTrip(req)
+	out, err := rs.prepare(req, rs.key, 1)
+	if err != nil {
+		return nil, err
+	}
+	return rs.roundTrip(out)
 }
 
 // roundTrip sends req with the transports of its attempt's Pick key, or

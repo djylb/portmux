@@ -171,6 +171,16 @@ type Proxy struct {
 	// error answers. r is the client's request; Pick must not keep
 	// failed, nor block for long.
 	Pick func(r *http.Request, failed []Attempt) (key string, err error)
+	// Prepare, if set, runs before each attempt of a request is sent, the
+	// first included, once its backend is chosen and the route's request
+	// rules have run. It may change the method, URL path and query, Host
+	// and header of Outbound.Out, such as for fields that depend on the
+	// backend. Every attempt gets a copy of its own, so changes made for
+	// one backend do not reach the next. An error fails the attempt before
+	// it connects: it is retried like any other (see Retry), except for a
+	// *StatusError, which answers with its status. Prepare must keep no
+	// part of its argument.
+	Prepare func(Outbound) error
 	// Retry, if set, sends a request again when an attempt fails before
 	// any of its response reached the client. Nil never retries.
 	Retry *Retry
@@ -232,6 +242,20 @@ type Retry struct {
 	// read as they are sent, never ahead. 0 keeps none: a request with a
 	// body is retried only before any of it was sent.
 	MaxBodyBytes int64
+}
+
+// Outbound is an attempt that is about to be sent.
+type Outbound struct {
+	// In is the client's request, the one Proxy.Pick got. It must not be
+	// changed.
+	In *http.Request
+	// Out is the request to send.
+	Out *http.Request
+	// Key is what Proxy.Pick returned for the attempt.
+	Key string
+	// Attempt counts the attempts of the request from 1. A resend by
+	// http.Transport within an attempt does not count.
+	Attempt int
 }
 
 // Attempt describes one round trip. Proxy.Pick sees only failures.

@@ -66,6 +66,12 @@ func proxyExtendedConnect(w http.ResponseWriter, req *http.Request, rs *reqState
 	out.Header.Set("Connection", "Upgrade")
 	out.Header.Set("Upgrade", "websocket")
 	out.Header.Set("Sec-WebSocket-Key", key)
+	sent, err := rs.prepare(out, rs.key, 1)
+	if err != nil {
+		proxyError(w, out, err)
+		return
+	}
+	out = sent
 	res, err := rs.roundTrip(out)
 	if err != nil {
 		proxyError(w, out, err)

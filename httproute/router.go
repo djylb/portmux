@@ -141,7 +141,7 @@ type reqState struct {
 	up        *upstream     // the route's upstream, or nil
 	key       string        // of the Proxy's Pick, for the first attempt
 	keyed     *keyPool      // the transports of key, nil without one
-	in        *http.Request // the client's request, with a Proxy's Retry
+	in        *http.Request // the client's request, once a Proxy serves it
 	retried   []*keyPool    // the transports of the retries' keys
 	host      hostmatch.Name
 	path      string

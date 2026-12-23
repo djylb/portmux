@@ -58,7 +58,12 @@ func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 			ab = &attemptBody{r: body}
 			out.Body = ab
 		}
-		res, err := rs.roundTrip(out)
+		var res *http.Response
+		sent, err := rs.prepare(out, cur.key, len(failed)+1)
+		if err == nil {
+			out = sent
+			res, err = rs.roundTrip(out)
+		}
 		if err != nil && ab != nil {
 			ab.end()
 		}
@@ -70,7 +75,7 @@ func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 			return res, nil
 		}
 		failed = append(failed, a)
-		if len(failed) >= limit || !rs.retryable(req, a, body) {
+		if len(failed) >= limit || !rs.retryable(out, a, body) {
 			return nil, err
 		}
 		key := ""
