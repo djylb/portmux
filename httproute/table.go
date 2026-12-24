@@ -678,12 +678,14 @@ func (cm *common) compile(r *Route, upstreams *pmap.Builder[upstreamEntry]) (com
 			return nil, invalid("negative Retry.Attempts or Retry.MaxBodyBytes")
 		}
 		rt.upstream, rt.proxy = p.Upstream, p
-		rt.rewriter = &httprewrite.Rewriter{
-			Request:   r.RequestHeaders,
-			Response:  r.ResponseHeaders,
-			Redirects: p.Redirects,
-			Resolver:  cm.resolver,
-			Data:      requestData,
+		if len(r.RequestHeaders)+len(r.ResponseHeaders)+len(p.Redirects) > 0 {
+			rt.rewriter = &httprewrite.Rewriter{
+				Request:   r.RequestHeaders,
+				Response:  r.ResponseHeaders,
+				Redirects: p.Redirects,
+				Resolver:  cm.resolver,
+				Data:      requestData,
+			}
 		}
 		action = proxyHandler{}
 	} else if len(r.RequestHeaders) > 0 {

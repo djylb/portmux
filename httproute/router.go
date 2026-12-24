@@ -139,8 +139,7 @@ type reqState struct {
 	inboundID string // X-Request-Id of a trusted proxy
 	transport *pool
 	up        *upstream     // the route's upstream, or nil
-	key       string        // of the Proxy's Pick, for the first attempt
-	keyed     *keyPool      // the transports of key, nil without one
+	first     attempt       // immutable once the first dial starts
 	in        *http.Request // the client's request, once a Proxy serves it
 	retried   []*keyPool    // the transports of the retries' keys
 	host      hostmatch.Name
@@ -304,7 +303,33 @@ func (r *Router) Update(t *Table) error {
 			bs.Delete(name)
 		}
 	})
-	r.state.Store(&state{table: t, upstreams: bs.Map()})
+	r.publish(&state{table: t, upstreams: bs.Map()}, drop)
+	return nil
+}
+
+// ResetUpstreams retires the named pools when a Dial callback's backends
+// change independently of the table. Active requests finish on their pool.
+func (r *Router) ResetUpstreams(names ...string) {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
+	old := r.state.Load()
+	bs := old.upstreams.Builder()
+	var drop []*pool
+	for _, name := range names {
+		if b, ok := old.upstreams.Get(name); ok {
+			bs.Set(name, &binding{up: b.up, pool: newPool(b.up)})
+			drop = append(drop, b.pool)
+		}
+	}
+	r.publish(&state{table: old.table, upstreams: bs.Map()}, drop)
+}
+
+// publish takes over the caller's lock and closes idle connections outside it.
+func (r *Router) publish(next *state, drop []*pool) {
+	r.state.Store(next)
 	for _, p := range drop {
 		p.retired.Store(r)
 		r.retired[p] = struct{}{}
@@ -316,7 +341,6 @@ func (r *Router) Update(t *Table) error {
 		p.CloseIdleConnections()
 		r.dropEmptyPool(p)
 	}
-	return nil
 }
 
 // Table returns the current table.

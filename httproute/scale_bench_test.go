@@ -153,12 +153,12 @@ func BenchmarkPoolAcquire(b *testing.B) {
 		b.Run(strconv.Itoa(n), func(b *testing.B) {
 			p := newPool(&upstream{Upstream: Upstream{Name: "u", Dial: noDial, MaxKeys: n}})
 			for i := range n {
-				p.acquire(strconv.Itoa(i))
+				p.acquire(poolKey{pick: strconv.Itoa(i)})
 			}
 			b.ReportAllocs()
 			i := 0
 			for b.Loop() {
-				p.release(p.acquire("k" + strconv.Itoa(i)))
+				p.release(p.acquire(poolKey{pick: "k" + strconv.Itoa(i)}))
 				i++
 			}
 		})

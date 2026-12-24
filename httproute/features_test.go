@@ -71,6 +71,7 @@ func TestModifyResponse(t *testing.T) {
 			{Path: "/fixed-bad", Respond: okRespond, ModifyResponse: set(42)},
 			{Path: "/proxy", Proxy: proxy, ModifyResponse: set(503)},
 			{Path: "/proxy-empty", Proxy: proxy, ModifyResponse: set(204)},
+			{Path: "/reset", Proxy: proxy, ModifyResponse: set(205)},
 			{Path: "/proxy-bad", Proxy: proxy, ModifyResponse: set(0)},
 			{Path: "/cached", Proxy: proxy, ModifyResponse: set(200)},
 		},
@@ -81,7 +82,7 @@ func TestModifyResponse(t *testing.T) {
 		body bool
 	}{
 		{"/fixed", 404, true}, {"/fixed-empty", 204, false}, {"/fixed-bad", 200, true},
-		{"/proxy", 503, true}, {"/proxy-empty", 204, false}, {"/proxy-bad", 200, true}, {"/cached", 200, false},
+		{"/proxy", 503, true}, {"/proxy-empty", 204, false}, {"/reset", 205, false}, {"/proxy-bad", 200, true}, {"/cached", 200, false},
 	} {
 		_, r := rawRequest(t, base, "GET "+tc.path+" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
 		res, err := http.ReadResponse(r, nil)

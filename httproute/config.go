@@ -183,8 +183,8 @@ type Proxy struct {
 	// Prepare, if set, runs before each attempt of a request is sent, the
 	// first included, once its backend is chosen and the route's request
 	// rules have run. It may change the method, URL path and query, Host
-	// and header of Outbound.Out, such as for fields that depend on the
-	// backend. Every attempt gets a copy of its own, so changes made for
+	// and header of Outbound.Out and select Outbound.Transport for the
+	// chosen backend. Every attempt gets a copy of its own, so changes made for
 	// one backend do not reach the next. An error fails the attempt before
 	// it connects: it is retried like any other (see Retry), except for a
 	// *StatusError, which answers with its status. Prepare must keep no
@@ -256,6 +256,11 @@ type Retry struct {
 
 // Outbound is an attempt that is about to be sent.
 type Outbound struct {
+	// Transport selects the connection for this attempt after Pick.
+	Transport *Transport
+	// Upgrade reports an allowed upgrade, including an extended CONNECT.
+	// These use HTTP/1.1 to the backend.
+	Upgrade bool
 	// In is the client's request, the one Proxy.Pick got. It must not be
 	// changed.
 	In *http.Request
@@ -266,6 +271,23 @@ type Outbound struct {
 	// Attempt counts the attempts of the request from 1. A resend by
 	// http.Transport within an attempt does not count.
 	Attempt int
+}
+
+// Transport is the connection policy for one attempt. Prepare can change it
+// before the pool is chosen. Different policies never share connections.
+type Transport struct {
+	// PoolKey further partitions the Pick key, for example by TLS server
+	// name when Dial performs the handshake. All partitions share MaxKeys.
+	PoolKey string
+	// DialTLS means Dial returns a handshaken TLS connection exposing
+	// ConnectionState() tls.ConnectionState. It excludes Upstream.TLS
+	// and Upstream.ProxyProtocol.
+	DialTLS bool
+	// HTTP2 starts at Upstream.HTTP2. It selects h2c without TLS and
+	// ALPN with TLS. An upgrade always clears it before Dial.
+	HTTP2 bool
+	// SingleUse gives this attempt a private connection, even over HTTP/2.
+	SingleUse bool
 }
 
 // Attempt describes one round trip. Proxy.Pick sees only failures.
@@ -398,7 +420,9 @@ type DialFunc func(ctx context.Context, d DialInfo) (net.Conn, error)
 
 // DialInfo describes the request that needs a new backend connection.
 type DialInfo struct {
-	Upstream string
+	// Transport is the final policy selected for the attempt.
+	Transport Transport
+	Upstream  string
 	// Key is what Proxy.Pick returned for the attempt, else "".
 	Key string
 	// Addr is Upstream.Addr.

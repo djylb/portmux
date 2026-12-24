@@ -24,6 +24,9 @@ func TestPrepareEachAttempt(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	up := Upstream{Name: "group", Dial: func(ctx context.Context, d DialInfo) (net.Conn, error) {
+		if d.Transport.HTTP2 != (d.Key == "down") || d.Transport.PoolKey != d.Key+"-pool" {
+			t.Error("dial got another attempt's transport")
+		}
 		if d.Key == "down" {
 			return nil, errors.New("down")
 		}
@@ -37,6 +40,8 @@ func TestPrepareEachAttempt(t *testing.T) {
 		return "up", nil
 	}
 	prepare := func(o Outbound) error {
+		o.Transport.PoolKey = o.Key + "-pool"
+		o.Transport.HTTP2 = o.Key == "down"
 		o.Out.Method = http.MethodPut
 		o.Out.Host = o.Key + ".example"
 		o.Out.URL.Path += o.Key
@@ -113,5 +118,37 @@ func TestPrepareError(t *testing.T) {
 	}
 	if len(failures) != 1 || !errors.Is(failures[0].Err, refuse) || failures[0].Sent || failures[0].Key != "k0" {
 		t.Errorf("failed attempts %+v", failures)
+	}
+}
+
+func TestAttemptPools(t *testing.T) {
+	checkLeaks(t)
+	up := backend(t, "partitioned", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, r.RemoteAddr) }))
+	up.MaxKeys = 2
+	r, base := startRouter(t, Options{}, Config{Upstreams: []Upstream{up}, Routes: []Route{{Proxy: &Proxy{Upstream: "partitioned", Prepare: func(o Outbound) error {
+		o.Transport.PoolKey = o.In.URL.Path
+		o.Transport.SingleUse = o.In.URL.Path == "/once"
+		return nil
+	}}}}})
+	c := client(t)
+	call := func(path string) string {
+		res, id := get(t, c, http.MethodGet, base+path, "h", nil)
+		if res.StatusCode != http.StatusOK || id == "" {
+			t.Fatalf("status %d", res.StatusCode)
+		}
+		return id
+	}
+	a, b := call("/a"), call("/b")
+	once := call("/once")
+	if a == b || call("/a") != a || call("/once") == once {
+		t.Fatal("incorrect pool identity")
+	}
+	call("/c")
+	if keyCount(r, "partitioned") != 2 || call("/a") != a || call("/b") == b {
+		t.Fatal("incorrect eviction")
+	}
+	r.ResetUpstreams("partitioned")
+	if call("/a") == a {
+		t.Fatal("reused a retired pool")
 	}
 }

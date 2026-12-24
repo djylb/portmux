@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/djylb/netx/memnet"
 )
 
 // Pick chooses a backend per request: connections are pooled per key and
@@ -119,12 +121,15 @@ func TestPickServerName(t *testing.T) {
 		Upstreams: []Upstream{{Name: "ip", Addr: addr, TLS: &tls.Config{RootCAs: roots}}},
 		Routes:    []Route{{Proxy: &Proxy{Upstream: "ip", Pick: pick}}},
 	})
-	for _, host := range []string{"example.com", "[::1]:8443"} {
+	for _, host := range []string{"example.com", "EXAMPLE.COM:8443", "[::1]:8443"} {
 		before := len(names())
 		res, _ := get(t, client(t), "GET", base+"/", host, nil)
 		n := names()
 		if res.StatusCode != 200 || res.Header.Get("Got-Host") != host {
 			t.Errorf("%s: %d %v", host, res.StatusCode, res.Header)
+		}
+		if host == "EXAMPLE.COM:8443" && len(n) != before {
+			t.Error("case and port split the TLS pool")
 		}
 		if host == "example.com" && (len(n) != before+1 || n[before] != "example.com") {
 			t.Errorf("server names %q", n[before:])
@@ -205,11 +210,18 @@ func TestPickKeysRecycled(t *testing.T) {
 // nothing behind.
 func TestPickConcurrent(t *testing.T) {
 	checkLeaks(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "ok")
-	}))
-	t.Cleanup(srv.Close)
-	up := Upstream{Name: "u", MaxKeys: 4, Addr: srv.Listener.Addr().String()}
+	// Eviction churn can exhaust the OS ephemeral port range.
+	nw := memnet.New()
+	ln, err := nw.Listen(t.Context(), "tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	up := Upstream{Name: "u", MaxKeys: 4, Dial: func(ctx context.Context, _ DialInfo) (net.Conn, error) {
+		return nw.Dial(ctx, "tcp", ln.Addr().String())
+	}}
 	pick := func(r *http.Request, _ []Attempt) (string, error) { return r.URL.Query().Get("k"), nil }
 	r, base := startRouter(t, Options{}, Config{
 		Upstreams: []Upstream{up},
@@ -253,20 +265,20 @@ func TestPoolEvictsLRU(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := newPool(u)
-	a, b := p.acquire("a"), p.acquire("b")
-	p.acquire("a") // a is now more recent than b
-	c := p.acquire("c")
+	a, b := p.acquire(poolKey{pick: "a"}), p.acquire(poolKey{pick: "b"})
+	p.acquire(poolKey{pick: "a"}) // a is now more recent than b
+	c := p.acquire(poolKey{pick: "c"})
 	if b.prev != nil || a.prev == nil || c.prev == nil {
 		t.Fatalf("evicted the wrong key: a %v b %v c %v", a.prev != nil, b.prev != nil, c.prev != nil)
 	}
-	p.acquire("d") // b is out of the list: a goes now
+	p.acquire(poolKey{pick: "d"}) // b is out of the list: a goes now
 	if a.prev != nil {
 		t.Fatal("a still listed")
 	}
 	for _, k := range []*keyPool{a, a, b, c} {
 		p.release(k)
 	}
-	if _, ok := p.keys["a"]; ok || len(p.keys) != 1 {
+	if _, ok := p.keys[poolKey{pick: "a"}]; ok || len(p.keys) != 1 {
 		t.Fatalf("keys left: %d", len(p.keys))
 	}
 }
@@ -278,15 +290,15 @@ func TestPoolEvictedKeyReleased(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := newPool(u)
-	ka := p.acquire("a") // a request on a
-	p.acquire("b")
-	p.acquire("c") // evicts a, in use
+	ka := p.acquire(poolKey{pick: "a"}) // a request on a
+	p.acquire(poolKey{pick: "b"})
+	p.acquire(poolKey{pick: "c"}) // evicts a, in use
 	if ka.prev != nil {
 		t.Fatal("a still listed")
 	}
 	p.hold(ka) // a connection of a stays open
 	p.releaseRequest(ka)
-	if ka.prev != nil || p.keys["a"] != nil || len(p.keys) > p.maxKeys {
+	if ka.prev != nil || p.keys[poolKey{pick: "a"}] != nil || len(p.keys) > p.maxKeys {
 		t.Fatal("evicted key returned to the pool")
 	}
 	p.release(ka)

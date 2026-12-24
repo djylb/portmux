@@ -61,16 +61,10 @@ func (proxyHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			writeError(w, req, rs, statusOf(err))
 			return
 		}
-		rs.key = key
-		if key != "" {
-			rs.keyed = rs.transport.acquire(key)
-			defer rs.transport.releaseRequest(rs.keyed)
-		}
+		rs.first.key = key
 	}
 	rs.in = req
-	if rs.route.proxy.Retry != nil {
-		defer rs.releaseRetry()
-	}
+	defer rs.releaseAttempts()
 	filterUpgrade(req, rs.route)
 	if req.Method == http.MethodConnect {
 		proxyExtendedConnect(w, req, rs)
@@ -132,10 +126,11 @@ func rewrite(pr *httputil.ProxyRequest) {
 	// ends, and the transport sends the outbound one after the body:
 	// share the map, as a copy would stay empty.
 	pr.Out.Trailer = pr.In.Trailer
-	if err := rt.rewriter.Rewrite(pr); err != nil {
-		rs.router.opts.ErrorLog.Printf("httproute: route %q: %v", rt.name, err)
+	if rt.rewriter != nil {
+		if err := rt.rewriter.Rewrite(pr); err != nil {
+			rs.router.opts.ErrorLog.Printf("httproute: route %q: %v", rt.name, err)
+		}
 	}
-	nameServer(up, pr.Out, pr.In)
 }
 
 // nameServer sets the TLS server name of out to its Host when the upstream
@@ -148,7 +143,7 @@ func nameServer(up *upstream, out, in *http.Request) {
 	if host == "" {
 		host = in.Host
 	}
-	if name := hostmatch.SplitHost(host); name != "" {
+	if name := strings.ToLower(hostmatch.SplitHost(host)); name != "" {
 		if strings.IndexByte(name, ':') >= 0 {
 			name = "[" + name + "]"
 		}
@@ -156,25 +151,39 @@ func nameServer(up *upstream, out, in *http.Request) {
 	}
 }
 
-// prepare returns the request that attempt n sends to the backend of key:
-// req, or the copy that Proxy.Prepare changed. It closes the body when
-// Prepare fails, as a round trip would.
-func (rs *reqState) prepare(req *http.Request, key string, n int) (*http.Request, error) {
-	f := rs.route.proxy.Prepare
-	if f == nil {
-		return req, nil
-	}
-	out := req.WithContext(req.Context())
-	u := *req.URL
-	out.URL, out.Header = &u, req.Header.Clone()
-	if err := f(Outbound{In: rs.in, Out: out, Key: key, Attempt: n}); err != nil {
-		if req.Body != nil {
-			_ = req.Body.Close()
+// Resolve the pool only after Prepare has chosen the final authority and
+// protocol. Keep its reference through response copying and any upgrade.
+func (rs *reqState) prepare(out *http.Request, a *attempt, n int) error {
+	up := rs.up
+	policy := &a.policy
+	policy.HTTP2 = up.HTTP2
+	upgrade := out.Header.Get("Upgrade") != "" && headerToken(out.Header, "Connection", "upgrade")
+	if f := rs.route.proxy.Prepare; f != nil {
+		if err := f(Outbound{In: rs.in, Out: out, Key: a.key, Attempt: n, Transport: policy, Upgrade: upgrade}); err != nil {
+			return err
 		}
-		return nil, err
 	}
-	nameServer(rs.up, out, rs.in)
-	return out, nil
+	if upgrade {
+		policy.HTTP2 = false
+	}
+	if policy.DialTLS && (up.TLS != nil || up.ProxyProtocol != 0) || policy.HTTP2 && up.ProxyProtocol != 0 {
+		return errIncompatibleTransport
+	}
+	if policy.DialTLS {
+		out.URL.Scheme = "https"
+	}
+	nameServer(up, out, rs.in)
+	key := poolKey{pick: a.key, policy: *policy}
+	if up.TLS != nil && up.serverName == "" {
+		key.server = out.URL.Host
+	}
+	if a.key != "" || key.server != "" || *policy != (Transport{HTTP2: up.HTTP2}) {
+		a.keyed = rs.transport.acquire(key)
+		if n > 1 {
+			rs.retried = append(rs.retried, a.keyed)
+		}
+	}
+	return nil
 }
 
 // replacePath replaces the route's path at the start of the request path,
@@ -259,18 +268,18 @@ func (roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if r := rs.route.proxy.Retry; r != nil && rs.in != nil {
 		return rs.retry(req, r)
 	}
-	out, err := rs.prepare(req, rs.key, 1)
-	if err != nil {
+	if err := rs.prepare(req, &rs.first, 1); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
 		return nil, err
 	}
-	return rs.roundTrip(out)
+	return rs.roundTrip(req, &rs.first)
 }
 
-// roundTrip sends req with the transports of its attempt's Pick key, or
-// with the upstream's own without one.
-func (rs *reqState) roundTrip(req *http.Request) (*http.Response, error) {
-	if _, keyed := rs.attemptOf(req.Context()); keyed != nil {
-		return keyed.RoundTrip(req)
+func (rs *reqState) roundTrip(req *http.Request, a *attempt) (*http.Response, error) {
+	if a.keyed != nil {
+		return a.keyed.RoundTrip(req)
 	}
 	return rs.transport.RoundTrip(req)
 }
@@ -294,8 +303,10 @@ func modifyResponse(res *http.Response) error {
 			res.Body = newIdleConn(rwc, rt.idle, rs.router.clock)
 		}
 	}
-	if err := rt.rewriter.ModifyResponse(res); err != nil {
-		return err
+	if rt.rewriter != nil {
+		if err := rt.rewriter.ModifyResponse(res); err != nil {
+			return err
+		}
 	}
 	if rt.modify != nil {
 		before := res.StatusCode
@@ -362,24 +373,9 @@ func statusOf(err error) int {
 	return http.StatusBadGateway
 }
 
-// transports are the HTTP transports that share one pool of connections.
-type transports struct {
-	main *http.Transport
-	h1   *http.Transport // for upgrades when main speaks HTTP/2, else nil
-}
-
-func (t *transports) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.h1 != nil && req.Header.Get("Upgrade") != "" {
-		return t.h1.RoundTrip(req)
-	}
-	return t.main.RoundTrip(req)
-}
-
-func (t *transports) CloseIdleConnections() {
-	t.main.CloseIdleConnections()
-	if t.h1 != nil {
-		t.h1.CloseIdleConnections()
-	}
+type poolKey struct {
+	pick, server string
+	policy       Transport
 }
 
 // pool holds the transports of an upstream and those of each Pick key, and
@@ -387,23 +383,22 @@ func (t *transports) CloseIdleConnections() {
 // none left.
 type pool struct {
 	retired atomic.Pointer[Router]
-	transports
+	*http.Transport
 	open atomic.Int64
 
-	up      *upstream // what the transports of keys are built from
-	keys    map[string]*keyPool
-	lru     keyPool // sentinel of the list of keys, most recently used first
-	maxKeys int
-	mu      sync.Mutex // guards keys, lru and the refs and links of its keyPools
+	transportKey // Let the previous table release its Dial callback.
+	keys         map[poolKey]*keyPool
+	lru          keyPool    // sentinel of the list of keys, most recently used first
+	mu           sync.Mutex // guards keys, lru and the refs and links of its keyPools
 }
 
 // keyPool holds the transports of one Pick key. It stays in its pool while
 // requests use it or it has connections, idle ones included, and leaves when
 // the last of them ends, so that a key without connections costs nothing.
 type keyPool struct {
-	transports
+	*http.Transport
 	prev, next *keyPool // in pool.lru, nil when not in it; under pool.mu
-	key        string
+	key        poolKey
 	refs       int // requests in progress and open connections; under pool.mu
 }
 
@@ -430,11 +425,14 @@ func (p *pool) pushFront(k *keyPool) {
 // the idle connections of the least recently used key and removes it from
 // the index immediately. Requests using its transports keep them until release.
 // Choosing the key takes constant time, however many keys there are.
-func (p *pool) acquire(key string) *keyPool {
+func (p *pool) acquire(key poolKey) *keyPool {
+	if key.policy.SingleUse {
+		return &keyPool{Transport: p.newTransport(key.policy), key: key, refs: 1}
+	}
 	p.mu.Lock()
 	k := p.keys[key]
 	if k == nil {
-		k = &keyPool{transports: newTransports(p.up), key: key}
+		k = &keyPool{Transport: p.newTransport(key.policy), key: key}
 		p.keys[key] = k
 	}
 	k.refs++
@@ -487,7 +485,7 @@ func (p *pool) hold(k *keyPool) {
 // CloseIdleConnections closes the idle connections of the upstream and of
 // every key, whose keys then leave the pool unless requests use them.
 func (p *pool) CloseIdleConnections() {
-	p.transports.CloseIdleConnections()
+	p.Transport.CloseIdleConnections()
 	p.mu.Lock()
 	keys := make([]*keyPool, 0, len(p.keys))
 	for _, k := range p.keys {
@@ -511,44 +509,37 @@ func perHost(maxIdle int) int {
 
 // newPool returns the pool of an upstream.
 func newPool(u *upstream) *pool {
-	return &pool{transports: newTransports(u), up: u, maxKeys: u.MaxKeys, keys: map[string]*keyPool{}}
+	p := &pool{transportKey: u.key(), keys: map[poolKey]*keyPool{}}
+	p.Transport = p.newTransport(Transport{HTTP2: u.HTTP2})
+	return p
 }
 
-// newTransports returns the transports of an upstream. They dial through
-// the upstream of the route of each request, so that a new Dial needs no
-// new transport.
-func newTransports(u *upstream) transports {
-	transport := func(h2 bool) *http.Transport {
-		t := &http.Transport{
-			DialContext:            dialPlain,
-			DialTLSContext:         dialTLS1,
-			ResponseHeaderTimeout:  max(u.ResponseHeaderTimeout, 0),
-			IdleConnTimeout:        max(u.IdleConnTimeout, 0), // 0 is none to http.Transport
-			MaxIdleConns:           max(u.MaxIdleConns, 0),
-			MaxIdleConnsPerHost:    perHost(u.MaxIdleConns),
-			MaxResponseHeaderBytes: u.MaxResponseHeaderBytes,
-			DisableKeepAlives:      u.DisableKeepAlives,
-			// A proxy passes Accept-Encoding and bodies on as they are.
-			DisableCompression:    true,
-			ExpectContinueTimeout: time.Second,
-			Protocols:             new(http.Protocols),
-		}
-		switch {
-		case !h2:
-			t.Protocols.SetHTTP1(true)
-		case u.TLS != nil:
-			t.Protocols.SetHTTP1(true)
-			t.Protocols.SetHTTP2(true)
-			t.ForceAttemptHTTP2 = true
-			t.DialTLSContext = dialTLS2
-		default:
-			t.Protocols.SetUnencryptedHTTP2(true)
-		}
-		return t
+// newTransport dials through the upstream of the current request.
+func (u *transportKey) newTransport(policy Transport) *http.Transport {
+	t := &http.Transport{
+		DialContext:            dialPlain,
+		DialTLSContext:         dialTLS1,
+		ResponseHeaderTimeout:  max(u.responseHeaderTimeout, 0),
+		IdleConnTimeout:        max(u.idleConnTimeout, 0), // 0 is none to http.Transport
+		MaxIdleConns:           max(u.maxIdleConns, 0),
+		MaxIdleConnsPerHost:    perHost(u.maxIdleConns),
+		MaxResponseHeaderBytes: u.maxResponseHeader,
+		DisableKeepAlives:      u.disableKeepAlives || policy.SingleUse,
+		// A proxy passes Accept-Encoding and bodies on as they are.
+		DisableCompression:    true,
+		ExpectContinueTimeout: time.Second,
+		Protocols:             new(http.Protocols),
 	}
-	t := transports{main: transport(u.HTTP2)}
-	if u.HTTP2 {
-		t.h1 = transport(false)
+	switch {
+	case !policy.HTTP2:
+		t.Protocols.SetHTTP1(true)
+	case u.tlsPolicy != nil || policy.DialTLS:
+		t.Protocols.SetHTTP1(true)
+		t.Protocols.SetHTTP2(true)
+		t.ForceAttemptHTTP2 = true
+		t.DialTLSContext = dialTLS2
+	default:
+		t.Protocols.SetUnencryptedHTTP2(true)
 	}
 	return t
 }
@@ -581,6 +572,14 @@ func (c *countedConn) NetConn() net.Conn { return c.Conn }
 
 // CloseWrite shuts down writing while the pool still owns the connection.
 func (c *countedConn) CloseWrite() error { return closeWrite(c.Conn) }
+
+// Preserve negotiated ALPN through the connection counter.
+type dialTLSConn struct {
+	*countedConn
+	state tls.ConnectionState
+}
+
+func (c *dialTLSConn) ConnectionState() tls.ConnectionState { return c.state }
 
 func dialPlain(ctx context.Context, _, addr string) (net.Conn, error) {
 	return connect(ctx, addr, nil)
@@ -637,11 +636,20 @@ func connect(ctx context.Context, addr string, alpn []string) (result net.Conn, 
 		return nil, err
 	}
 	rs.transport.open.Add(1)
-	_, keyed := rs.attemptOf(ctx)
+	keyed := rs.attemptOf(ctx).keyed
 	if keyed != nil {
 		rs.transport.hold(keyed)
 	}
-	c = &countedConn{Conn: c, pool: rs.transport, keyed: keyed}
+	counted := &countedConn{Conn: c, pool: rs.transport, keyed: keyed}
+	c = counted
+	if keyed != nil && keyed.key.policy.DialTLS {
+		tc, ok := counted.Conn.(interface{ ConnectionState() tls.ConnectionState })
+		if !ok {
+			_ = c.Close()
+			return nil, errNoTLSState
+		}
+		return &dialTLSConn{countedConn: counted, state: tc.ConnectionState()}, nil
+	}
 	if up.ProxyProtocol != 0 {
 		if err := sendProxyHeader(ctx, c, proxyproto.Version(up.ProxyProtocol), rs); err != nil {
 			_ = c.Close()
@@ -785,8 +793,10 @@ func (c *idleConn) Close() error {
 func (c *idleConn) CloseWrite() error { return closeWrite(c.ReadWriteCloser) }
 
 var (
-	errDialPanic  = errors.New("httproute: Dial panicked")
-	errDialNoConn = errors.New("httproute: Dial returned no connection")
+	errIncompatibleTransport = errors.New("httproute: incompatible attempt transport and upstream")
+	errNoTLSState            = errors.New("httproute: DialTLS requires ConnectionState")
+	errDialPanic             = errors.New("httproute: Dial panicked")
+	errDialNoConn            = errors.New("httproute: Dial returned no connection")
 )
 
 // callDial calls the upstream's Dial, turning a panic into an error: dials
@@ -799,15 +809,16 @@ func callDial(ctx context.Context, up *upstream, rs *reqState) (c net.Conn, err 
 	}()
 	rs.dialing.Add(1)
 	defer rs.dialing.Add(-1)
-	key, _ := rs.attemptOf(ctx)
+	a := rs.attemptOf(ctx)
 	c, err = up.Dial(ctx, DialInfo{
-		Upstream: up.Name,
-		Key:      key,
-		Addr:     up.Addr,
-		Route:    rs.route.name,
-		Host:     rs.host.String(),
-		Client:   rs.client.Addr,
-		TLS:      rs.tls,
+		Upstream:  up.Name,
+		Key:       a.key,
+		Transport: a.policy,
+		Addr:      up.Addr,
+		Route:     rs.route.name,
+		Host:      rs.host.String(),
+		Client:    rs.client.Addr,
+		TLS:       rs.tls,
 	})
 	if err != nil {
 		if c != nil {

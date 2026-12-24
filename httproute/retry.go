@@ -16,21 +16,18 @@ var errAttemptOver = errors.New("httproute: request body read after its attempt 
 // attemptKey is the context key of a retry's attempt.
 type attemptKey struct{}
 
-// attempt is the backend of a retry: its Pick key and that key's
-// transports. Dials of the attempt read it from their context, since a
-// dial may outlive the attempt that started it.
+// An attempt keeps its selection immutable for dials that outlive it.
 type attempt struct {
-	key   string
-	keyed *keyPool
+	key    string
+	keyed  *keyPool
+	policy Transport
 }
 
-// attemptOf returns the key and transports of the attempt in ctx: a
-// retry's, else the first attempt's.
-func (rs *reqState) attemptOf(ctx context.Context) (string, *keyPool) {
+func (rs *reqState) attemptOf(ctx context.Context) *attempt {
 	if a, ok := ctx.Value(attemptKey{}).(*attempt); ok {
-		return a.key, a.keyed
+		return a
 	}
-	return rs.key, rs.keyed
+	return &rs.first
 }
 
 // retry sends req, the outbound request, and sends it again under p while
@@ -45,7 +42,7 @@ func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 		body = &replayBody{src: req.Body, limit: p.MaxBodyBytes}
 	}
 	var failed []Attempt
-	cur := &attempt{key: rs.key, keyed: rs.keyed}
+	cur := &rs.first
 	for {
 		tr := &attemptTrace{dialing: &rs.dialing}
 		ctx := httptrace.WithClientTrace(req.Context(), tr.trace())
@@ -53,16 +50,20 @@ func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 			ctx = context.WithValue(ctx, attemptKey{}, cur)
 		}
 		out := req.WithContext(ctx)
+		if rs.route.proxy.Prepare != nil && limit > 1 {
+			// Only the URL and headers are mutable across attempts.
+			u := *req.URL
+			out.URL, out.Header = &u, req.Header.Clone()
+		}
 		var ab *attemptBody
 		if body != nil {
 			ab = &attemptBody{r: body}
 			out.Body = ab
 		}
 		var res *http.Response
-		sent, err := rs.prepare(out, cur.key, len(failed)+1)
+		err := rs.prepare(out, cur, len(failed)+1)
 		if err == nil {
-			out = sent
-			res, err = rs.roundTrip(out)
+			res, err = rs.roundTrip(out, cur)
 		}
 		if err != nil && ab != nil {
 			ab.end()
@@ -87,12 +88,6 @@ func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 			key = k
 		}
 		cur = &attempt{key: key}
-		if key != "" {
-			// Held until the request ends, not only while the attempt
-			// runs: a dial of a failed attempt may still finish into it.
-			cur.keyed = rs.transport.acquire(key)
-			rs.retried = append(rs.retried, cur.keyed)
-		}
 	}
 }
 
@@ -123,8 +118,11 @@ func (rs *reqState) retryable(req *http.Request, a Attempt, body *replayBody) bo
 	return !a.Sent || idempotent(req)
 }
 
-// releaseRetry gives back the transports of the retries' keys.
-func (rs *reqState) releaseRetry() {
+// releaseAttempts gives back all keys when the response ends.
+func (rs *reqState) releaseAttempts() {
+	if k := rs.first.keyed; k != nil {
+		rs.transport.releaseRequest(k)
+	}
 	for _, k := range rs.retried {
 		rs.transport.releaseRequest(k)
 	}

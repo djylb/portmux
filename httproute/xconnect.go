@@ -66,13 +66,7 @@ func proxyExtendedConnect(w http.ResponseWriter, req *http.Request, rs *reqState
 	out.Header.Set("Connection", "Upgrade")
 	out.Header.Set("Upgrade", "websocket")
 	out.Header.Set("Sec-WebSocket-Key", key)
-	sent, err := rs.prepare(out, rs.key, 1)
-	if err != nil {
-		proxyError(w, out, err)
-		return
-	}
-	out = sent
-	res, err := rs.roundTrip(out)
+	res, err := (roundTripper{}).RoundTrip(out)
 	if err != nil {
 		proxyError(w, out, err)
 		return
@@ -83,7 +77,6 @@ func proxyExtendedConnect(w http.ResponseWriter, req *http.Request, rs *reqState
 		proxyError(w, out, errBadAccept)
 		return
 	}
-	res.Request = out
 	if err := modifyResponse(res); err != nil { //nolint:contextcheck // The ReverseProxy hook gets the incoming context through res.Request, which is the cloned request.
 		_ = res.Body.Close()
 		proxyError(w, out, err)
