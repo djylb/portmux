@@ -147,8 +147,7 @@ type reqState struct {
 	protocol  string // the protocol token of an extended CONNECT
 	client    forwarded.Client
 	tls       bool
-	dialing   atomic.Int32 // running calls of Upstream.Dial
-	status    int          // overrides the written status: 101 and 499
+	status    int // overrides the written status: 101 and 499
 	err       error
 }
 

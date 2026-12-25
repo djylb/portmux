@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"strconv"
@@ -807,10 +808,8 @@ func callDial(ctx context.Context, up *upstream, rs *reqState) (c net.Conn, err 
 			c, err = nil, fmt.Errorf("%w: upstream %q: %w", errDialPanic, up.Name, portmux.NewPanicError(p))
 		}
 	}()
-	rs.dialing.Add(1)
-	defer rs.dialing.Add(-1)
 	a := rs.attemptOf(ctx)
-	c, err = up.Dial(ctx, DialInfo{
+	c, err = up.Dial(untraced{ctx}, DialInfo{
 		Upstream:  up.Name,
 		Key:       a.key,
 		Transport: a.policy,
@@ -830,6 +829,18 @@ func callDial(ctx context.Context, up *upstream, rs *reqState) (c net.Conn, err 
 		return nil, fmt.Errorf("%w: upstream %q", errDialNoConn, up.Name)
 	}
 	return c, nil
+}
+
+// untraced hides the httptrace hooks of the request: they are about its
+// connections, not about those of HTTP requests that a Dial makes itself.
+type untraced struct{ context.Context }
+
+func (c untraced) Value(key any) any {
+	v := c.Context.Value(key)
+	if _, ok := v.(*httptrace.ClientTrace); ok {
+		return nil
+	}
+	return v
 }
 
 type redirectHandler struct{}

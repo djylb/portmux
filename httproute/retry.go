@@ -45,7 +45,7 @@ func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 	var failed []Attempt
 	cur := &rs.first
 	for {
-		tr := &attemptTrace{dialing: &rs.dialing}
+		tr := &attemptTrace{}
 		ctx := httptrace.WithClientTrace(req.Context(), tr.trace())
 		if len(failed) > 0 {
 			ctx = context.WithValue(ctx, attemptKey{}, cur)
@@ -198,7 +198,6 @@ type attemptTrace struct {
 	sends   atomic.Uint32 // connections obtained
 	sent    atomic.Bool   // on a connection that the transport has not given up
 	started atomic.Bool   // a partial or complete response
-	dialing *atomic.Int32 // the request's running calls of Upstream.Dial
 }
 
 func (t *attemptTrace) result(key string, err error) Attempt {
@@ -208,14 +207,9 @@ func (t *attemptTrace) result(key string, err error) Attempt {
 func (t *attemptTrace) trace() *httptrace.ClientTrace {
 	return &httptrace.ClientTrace{
 		// The transport asks for another connection only once it has
-		// decided that the request may be sent again. During a Dial the
-		// call may be about an HTTP request of the Dial's own, which has
-		// the hooks from its context, and withdraws nothing.
-		GetConn: func(string) {
-			if t.dialing.Load() == 0 {
-				t.sent.Store(false)
-			}
-		},
+		// decided that the request may be sent again. A Dial that it
+		// started for an earlier one may still run then.
+		GetConn: func(string) { t.sent.Store(false) },
 		GotConn: func(httptrace.GotConnInfo) {
 			t.sends.Add(1)
 			t.sent.Store(true)

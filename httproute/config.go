@@ -380,7 +380,8 @@ type Upstream struct {
 	Addr string
 	// Dial connects to the backend. It is called with the context of the
 	// request that needs a new connection, bounded by DialTimeout and
-	// canceled when the Router closes. Nil dials Addr over TCP.
+	// canceled when the Router closes, without the httptrace hooks of the
+	// request. Nil dials Addr over TCP.
 	// For extended CONNECT over an upstream without TLS, a connection
 	// with CloseWrite preserves the client's orderly half-close. If
 	// the connection cannot half-close, the tunnel closes.

@@ -314,22 +314,71 @@ func (c *deadConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// An HTTP request that a Dial makes with its context, while the attempt
-// was sent on another connection, does not make the attempt unsent.
+// The hooks of a request see none of the HTTP requests that a Dial makes with
+// its context.
 func TestDialOwnRequest(t *testing.T) {
-	var dialing atomic.Int32
-	tr := attemptTrace{dialing: &dialing}
-	trace := tr.trace()
-	trace.GetConn("a:80")
-	trace.GotConn(httptrace.GotConnInfo{})
-	dialing.Add(1)
-	trace.GetConn("b:80")
-	if a := tr.result("", errors.ErrUnsupported); !a.Sent {
-		t.Errorf("during a dial: %+v", a)
+	type key struct{}
+	tr := &attemptTrace{}
+	ctx := httptrace.WithClientTrace(context.WithValue(t.Context(), key{}, "v"), tr.trace())
+	if ctx = (untraced{ctx}); httptrace.ContextClientTrace(ctx) != nil || ctx.Value(key{}) != "v" {
+		t.Error("the hooks are not hidden, or other values are")
 	}
-	dialing.Add(-1)
-	trace.GetConn("a:80")
-	if a := tr.result("", errors.ErrUnsupported); a.Sent || a.Sends != 1 {
-		t.Errorf("after the dial: %+v", a)
+}
+
+// A request that waits for a Dial can get a connection that another request
+// gives back. When that one is lost and the next Dial fails, the request was
+// not sent, although the first Dial still runs.
+func TestReplayDuringDial(t *testing.T) {
+	checkLeaks(t)
+	first, dialing := make(chan struct{}), make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/first" {
+			close(first)
+			<-dialing // until the other request waits for its own connection
+			return
+		}
+		c, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = c.Close()
+	}))
+	t.Cleanup(backend.Close)
+	release := make(chan struct{})
+	var dials atomic.Int32
+	up := Upstream{Name: "b", Dial: func(ctx context.Context, _ DialInfo) (net.Conn, error) {
+		switch dials.Add(1) {
+		case 1:
+			var dl net.Dialer
+			return dl.DialContext(ctx, "tcp", backend.Listener.Addr().String())
+		case 2:
+			close(dialing)
+			<-release
+		}
+		return nil, errors.New("refused")
+	}}
+	var got Attempt
+	tab, err := Build(Config{Upstreams: []Upstream{up}, Routes: []Route{{Proxy: &Proxy{Upstream: "b", Retry: &Retry{Attempts: 1, Observe: func(r *http.Request, a Attempt) {
+		if r.URL.Path != "/first" {
+			got = a
+		}
+	}}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(Options{})
+	t.Cleanup(func() { _ = r.Close() })
+	if err = r.Update(tab); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/first", nil)) })
+	<-first
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/second", nil))
+	close(release)
+	wg.Wait()
+	if got.Err == nil || got.Sent || got.Sends != 1 || dials.Load() != 3 {
+		t.Errorf("%+v after %d dials", got, dials.Load())
 	}
 }
