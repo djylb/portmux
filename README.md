@@ -841,7 +841,9 @@ routes that one before them hides entirely.
   one that did only for idempotent methods or with an `Idempotency-Key`
   field. A body goes again only while what was sent of it fits
   `Retry.MaxBodyBytes` (0: none), kept as it is sent, never read ahead.
-  A `*StatusError` from `Dial` is final.
+  A `*StatusError` from `Dial` is final. `Retry.Response` may also pass
+  over a response, such as a 503, under the same rules; if `Pick` finds no
+  other backend, that response goes to the client.
 - Header rules, redirect targets, `Proxy.PathTemplate` and the `${...}` of
   error pages are `httprewrite` variables, its own and those of `Vars`:
   `route`, `route_path`, `path_rest`, `match_1` to `match_9` (the groups

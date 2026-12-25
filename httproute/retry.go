@@ -31,7 +31,8 @@ func (rs *reqState) attemptOf(ctx context.Context) *attempt {
 }
 
 // retry sends req, the outbound request, and sends it again under p while
-// an attempt fails before any of its response reached the client.
+// an attempt fails before any of its response reached the client or
+// p.Response passes over its response.
 func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 	limit := p.Attempts
 	if limit == 0 {
@@ -73,22 +74,72 @@ func (rs *reqState) retry(req *http.Request, p *Retry) (*http.Response, error) {
 			p.observe(rs.in, a, res)
 		}
 		if err == nil {
-			return res, nil
+			if p.Response == nil || len(failed)+1 >= limit || !repeatable(out, res) {
+				return res, nil
+			}
+			failed = append(failed, a)
+			key, ok := rs.passOver(p, res, ab, failed)
+			if !ok {
+				return res, nil
+			}
+			cur = &attempt{key: key}
+			continue
 		}
 		failed = append(failed, a)
 		if len(failed) >= limit || !rs.retryable(out, a, body) {
 			return nil, err
 		}
-		key := ""
-		if pick := rs.route.proxy.Pick; pick != nil {
-			k, perr := pick(rs.in, failed)
-			if perr != nil {
-				return nil, err
-			}
-			key = k
+		key, perr := rs.pickNext(failed)
+		if perr != nil {
+			return nil, err
 		}
 		cur = &attempt{key: key}
 	}
+}
+
+// pickNext chooses the backend of the attempt after failed.
+func (rs *reqState) pickNext(failed []Attempt) (string, error) {
+	if pick := rs.route.proxy.Pick; pick != nil {
+		return pick(rs.in, failed)
+	}
+	return "", nil
+}
+
+// repeatable reports whether req, which res answers, may be sent again.
+func repeatable(req *http.Request, res *http.Response) bool {
+	return res.StatusCode != http.StatusSwitchingProtocols && idempotent(req) && req.Context().Err() == nil
+}
+
+// passOver asks p.Response and then Pick whether another attempt replaces
+// res, the response to the last of failed. If so it closes res and returns
+// the key of the next attempt; if not, res stays as it is and the request
+// body goes on to the backend that sent it.
+func (rs *reqState) passOver(p *Retry, res *http.Response, ab *attemptBody, failed []Attempt) (key string, ok bool) {
+	if ab != nil && !ab.hold() {
+		return "", false
+	}
+	keep := false // stays false when a callback panics
+	defer func() {
+		if ab != nil {
+			if !keep {
+				ab.end()
+			}
+			ab.resume()
+		}
+		if !keep {
+			// Unread: the body may have no end. Unless the transport
+			// finds the end at once, it drops the connection, or
+			// resets the stream of HTTP/2.
+			_ = res.Body.Close()
+		}
+	}()
+	if !p.Response(rs.in, res) {
+		keep = true
+		return "", false
+	}
+	key, err := rs.pickNext(failed)
+	keep = err != nil
+	return key, !keep
 }
 
 // A panicking observer must not strand the transport's response.
@@ -188,8 +239,9 @@ type replayBody struct {
 	buf     []byte
 	limit   int64
 	mu      sync.Mutex
-	reading bool // a read of src is in progress; under mu
-	over    bool // the copy is incomplete: no attempt can follow; under mu
+	held    chan struct{} // while reads wait for resume; under mu
+	reading bool          // a read of src is in progress; under mu
+	over    bool          // the copy is incomplete: no attempt can follow; under mu
 }
 
 func (b *replayBody) replayable() bool {
@@ -208,6 +260,11 @@ type attemptBody struct {
 func (a *attemptBody) Read(p []byte) (int, error) {
 	b := a.r
 	b.mu.Lock()
+	for held := b.held; held != nil && !a.done; held = b.held {
+		b.mu.Unlock()
+		<-held
+		b.mu.Lock()
+	}
 	if a.done {
 		b.mu.Unlock()
 		return 0, errAttemptOver
@@ -242,6 +299,30 @@ func (a *attemptBody) Read(p []byte) (int, error) {
 		b.eof = err
 	}
 	return n, err
+}
+
+// hold makes the attempt's reads wait until resume, so that the body stays
+// one that can be sent again. It reports false, and holds nothing, when the
+// body cannot be: its copy is incomplete, a read is in progress or the
+// client's body failed.
+func (a *attemptBody) hold() bool {
+	b := a.r
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.over || b.reading || b.eof != nil && !errors.Is(b.eof, io.EOF) {
+		return false
+	}
+	b.held = make(chan struct{})
+	return true
+}
+
+// resume lets the reads that hold stopped go on.
+func (a *attemptBody) resume() {
+	b := a.r
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	close(b.held)
+	b.held = nil
 }
 
 // end stops the attempt's reads, so that the transport, which may read

@@ -172,13 +172,13 @@ type Proxy struct {
 	// connections apart by key and reuses them for requests of the same
 	// key, and its Dial gets the key in DialInfo.Key; "" is the
 	// upstream's connections without a key. failed is nil for the first
-	// attempt; for a retry (see Retry) it lists the attempts that failed,
-	// oldest first, and Pick should choose a backend none of them used.
-	// On the first attempt, return a *StatusError to answer with its
-	// status, such as 503 when no backend is up; other errors answer
-	// 502. On a retry, an error ends the retries and the last attempt's
-	// error answers. r is the client's request; Pick must not keep
-	// failed, nor block for long.
+	// attempt; for a retry (see Retry) it lists the attempts that failed
+	// or whose response Retry.Response passed over, oldest first, and Pick
+	// should choose a backend none of them used. On the first attempt,
+	// return a *StatusError to answer with its status, such as 503 when no
+	// backend is up; other errors answer 502. On a retry, an error ends
+	// the retries and the last attempt's error or response answers. r is
+	// the client's request; Pick must not keep failed, nor block for long.
 	Pick func(r *http.Request, failed []Attempt) (key string, err error)
 	// Prepare, if set, runs before each attempt of a request is sent, the
 	// first included, once its backend is chosen and the route's request
@@ -191,7 +191,8 @@ type Proxy struct {
 	// part of its argument.
 	Prepare func(Outbound) error
 	// Retry, if set, sends a request again when an attempt fails before
-	// any of its response reached the client. Nil never retries.
+	// any of its response reached the client, or when Retry.Response
+	// passes over the response. Nil never retries.
 	Retry *Retry
 	// PathTemplate, if set, is the path to send instead of the
 	// client's, such as "/users/${match_1}" for a PathRegexp route; the
@@ -223,15 +224,15 @@ type Proxy struct {
 // upstream again, on any connection of its pool, which reaches another
 // backend only if its Dial chooses one.
 //
-// An attempt is retried only when it failed without a response: the
-// transport observed no response byte (even a partial header or 1xx), and
-// the client is still waiting. An attempt that was not sent (see
-// Attempt.Sent) is retried for any method. One that was sent may have
-// reached the backend, and is retried only for the idempotent methods of
-// RFC 9110 (GET, HEAD, OPTIONS, TRACE, PUT and DELETE) or for a request
-// with an Idempotency-Key or X-Idempotency-Key field. A *StatusError from
-// Upstream.Dial is an answer, not a failure, and is never retried. A body
-// is sent again only while what was read of it fits MaxBodyBytes.
+// Unless Response says otherwise, an attempt is retried only when it failed
+// without a response: the transport observed no response byte (even a
+// partial header or 1xx), and the client is still waiting. An attempt that
+// was not sent (see Attempt.Sent) is retried for any method. One that was
+// sent may have reached the backend, and is retried only for the idempotent
+// methods of RFC 9110 (GET, HEAD, OPTIONS, TRACE, PUT and DELETE) or for a
+// request with an Idempotency-Key or X-Idempotency-Key field. A *StatusError
+// from Upstream.Dial is an answer, not a failure, and is never retried. A
+// body is sent again only while what was read of it fits MaxBodyBytes.
 //
 // Within an attempt, http.Transport itself moves a request to another
 // connection to the same backend when a reused one fails and it judges the
@@ -252,6 +253,29 @@ type Retry struct {
 	// read as they are sent, never ahead. 0 keeps none: a request with a
 	// body is retried only before any of it was sent.
 	MaxBodyBytes int64
+	// Response, if set, reports whether to pass over a response, such as
+	// a 503, and send the request again. It gets the request passed to
+	// Pick and the response as the backend sent it, and may read the
+	// status and the header; it must not change the response, read its
+	// body or keep it.
+	//
+	// It runs after Observe, which sees the attempt as answered, and only
+	// if another attempt can follow: Attempts leaves one, the client is
+	// still waiting, the method is idempotent or the request has a key
+	// field (see Retry; Attempt.Sends does not matter here), and the body
+	// can be sent again. A body that is still being read from the client
+	// cannot. A 101 is never passed over; the response that refuses an
+	// upgrade or an extended CONNECT is one like any other. Interim (1xx)
+	// responses have reached the client by then and do not matter: those
+	// of the next attempt follow them.
+	//
+	// If it returns true, Pick chooses the next backend, with the attempt
+	// last in failed, its Err nil. An error from Pick hands the response
+	// to the client unchanged. Otherwise the response is closed with its
+	// body unread, and whatever the next attempt brings, an error too,
+	// takes its place. If the client goes away meanwhile, the next attempt
+	// ends with the context's error before it is sent.
+	Response func(*http.Request, *http.Response) bool
 }
 
 // Outbound is an attempt that is about to be sent.
@@ -290,7 +314,8 @@ type Transport struct {
 	SingleUse bool
 }
 
-// Attempt describes one round trip. Proxy.Pick sees only failures.
+// Attempt describes one round trip. Proxy.Pick sees only failures and
+// responses that Retry.Response passed over.
 type Attempt struct {
 	// Key is what Pick returned for the attempt.
 	Key string
