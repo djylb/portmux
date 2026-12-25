@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 )
 
@@ -310,7 +309,7 @@ type deadConn struct {
 
 func (c *deadConn) Write(p []byte) (int, error) {
 	if c.dead.Load() {
-		return 0, syscall.ECONNRESET
+		return 0, errors.New("connection reset")
 	}
 	return c.Conn.Write(p)
 }
