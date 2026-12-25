@@ -809,7 +809,7 @@ func callDial(ctx context.Context, up *upstream, rs *reqState) (c net.Conn, err 
 		}
 	}()
 	a := rs.attemptOf(ctx)
-	c, err = up.Dial(untraced{ctx}, DialInfo{
+	c, err = up.Dial(untraced{ctx}, DialInfo{ //nolint:contextcheck // It is ctx without the hooks.
 		Upstream:  up.Name,
 		Key:       a.key,
 		Transport: a.policy,
@@ -833,7 +833,7 @@ func callDial(ctx context.Context, up *upstream, rs *reqState) (c net.Conn, err 
 
 // untraced hides the httptrace hooks of the request: they are about its
 // connections, not about those of HTTP requests that a Dial makes itself.
-type untraced struct{ context.Context }
+type untraced struct{ context.Context } //nolint:containedctx // It is itself a context.
 
 func (c untraced) Value(key any) any {
 	v := c.Context.Value(key)
