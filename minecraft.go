@@ -14,6 +14,16 @@ import (
 // Minecraft matches a Minecraft Java Edition handshake or legacy server
 // list ping. With patterns it requires a name that matches an exact host
 // or a leading "*." covering one label. Other patterns panic.
+//
+// Add exact names before wildcards, and Minecraft before OpenVPN, whose short
+// reset header some handshakes resemble. What follows a NUL or a "?" in the
+// name is ignored. A client may send the target of the server's SRV record in
+// place of the name the player entered, so point the record at that name.
+//
+// The oldest pings, the bytes FE or FE 01, carry no name and can start longer
+// packets. Only Minecraft without patterns matches them, once the client is
+// done sending or the sniff timeout ends, which must be shorter than the
+// client waits. Bedrock Edition uses UDP and is not covered.
 func Minecraft(patterns ...string) Matcher {
 	if len(patterns) == 0 {
 		return minecraftMatcher{}

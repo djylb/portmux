@@ -14,6 +14,9 @@ import (
 // TLS matches connections that start with a well-formed TLS ClientHello and
 // pass every filter. It waits for the complete ClientHello, so the parsed
 // hello is always available from Conn.ClientHello.
+//
+// Only the unencrypted ClientHello is visible. To match what is inside TLS,
+// terminate it and serve a second Mux on the tls.Listener.
 func TLS(filters ...TLSFilter) Matcher {
 	if slices.Contains(filters, nil) {
 		panic("portmux: nil filter")
@@ -35,7 +38,8 @@ func (t tlsMatcher) String() string { return call("TLS", t, describe[TLSFilter])
 // below example.com, ".example.com" for example.com and the names below
 // it, or "*" for any name. The empty pattern accepts a ClientHello without
 // SNI. Names compare case-insensitively. It panics on a pattern that
-// hostmatch.CheckPattern refuses.
+// hostmatch.CheckPattern refuses. With Encrypted Client Hello, the name is the
+// public outer one.
 func SNI(patterns ...string) TLSFilter {
 	return sniFilter{hosts: hostmatch.NewSet(patterns...)}
 }

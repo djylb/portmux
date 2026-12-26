@@ -359,7 +359,9 @@ func (r *Router) Serve(l net.Listener) error {
 // served too. The connection belongs to the Router from the call on: it is
 // closed when it cannot be served, and ServeConn returns net.ErrClosed after
 // Shutdown or Close. ServeConn does not wait for the connection to be
-// served.
+// served. A connection that wraps a TLS connection and returns it from a
+// NetConn method, such as the *portmux.Conn of a nested Mux, gives its requests
+// the TLS state.
 func (r *Router) ServeConn(c net.Conn) error {
 	if r.closing.Load() {
 		_ = c.Close()

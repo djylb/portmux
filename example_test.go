@@ -33,7 +33,7 @@ func Example() {
 	ssh := m.Listen(portmux.SSH(), portmux.Silent(2*time.Second))
 
 	go serveAgents(agents)
-	go serveAgents(ssh)
+	go forwardSSH(ssh)
 	go func() { _ = http.Serve(tls.NewListener(admin, &tls.Config{ /* certificates */ }), adminHandler()) }()
 	go func() { _ = http.Serve(tls.NewListener(site, &tls.Config{ /* certificates */ }), publicHandler()) }()
 	go func() {
@@ -51,6 +51,26 @@ func serveAgents(l net.Listener) {
 		go func() {
 			defer func() { _ = c.Close() }()
 			_, _ = io.Copy(c, c)
+		}()
+	}
+}
+
+// forwardSSH passes connections on to the SSH server of this computer.
+func forwardSSH(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer func() { _ = c.Close() }()
+			server, err := net.Dial("tcp", "localhost:22")
+			if err != nil {
+				return
+			}
+			defer func() { _ = server.Close() }()
+			go func() { _, _ = io.Copy(server, c) }()
+			_, _ = io.Copy(c, server)
 		}()
 	}
 }

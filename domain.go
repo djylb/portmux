@@ -4,7 +4,9 @@ import "github.com/djylb/portmux/hostmatch"
 
 // Domain matches the requested name of any supported protocol. With no
 // patterns it accepts any nonempty name. Patterns follow hostmatch.Set,
-// including its multi-level wildcards. Invalid patterns panic.
+// including its multi-level wildcards. Invalid patterns panic. The name is what
+// the client claims, so it routes but does not authorize. Write international
+// names as A-labels (xn--).
 func Domain(patterns ...string) Matcher {
 	if len(patterns) == 0 {
 		return domainMatcher{}

@@ -77,7 +77,10 @@ func Method(methods ...string) HTTPFilter {
 	return listFilter{name: "Method", values: slices.Clone(methods), field: func(r *httphead.RoutedRequest) string { return r.Method }}
 }
 
-// Path accepts requests whose decoded path equals one of the paths.
+// Path accepts requests whose decoded path equals one of the paths. Paths are
+// compared after dot segments are resolved, as httphead.CleanPath does it:
+// "/public/../admin/" is "/admin/". HTTP1 matches no request whose path holds a
+// control character or is read differently by different servers.
 func Path(paths ...string) HTTPFilter {
 	return listFilter{name: "Path", values: slices.Clone(paths), field: func(r *httphead.RoutedRequest) string { return r.Path }}
 }

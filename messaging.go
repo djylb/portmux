@@ -14,7 +14,8 @@ func AMQP() Matcher {
 }
 
 // RESP matches a complete nonempty Redis command array of bulk strings.
-// Inline commands and null entries are excluded.
+// Inline commands and null entries are excluded. The first command must fit
+// the sniff limit.
 func RESP() Matcher { return respMatcher{} }
 
 type respMatcher struct{}

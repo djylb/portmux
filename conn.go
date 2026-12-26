@@ -365,6 +365,10 @@ func (c *Conn) SetWriteDeadline(t time.Time) error {
 
 // NetConn returns the connection accepted from the underlying listener.
 // Reading from it directly skips the replayed bytes.
+//
+// Behind a Mux that serves a tls.Listener, this is the *tls.Conn. An
+// http.Server on a route there sets no Request.TLS; its ConnContext can take
+// the state from here.
 func (c *Conn) NetConn() net.Conn {
 	return c.conn
 }

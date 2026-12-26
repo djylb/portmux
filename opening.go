@@ -100,7 +100,8 @@ func xmppDomain(to []byte) string {
 	return literalName(name.String())
 }
 
-// RTSP matches an RTSP/1.0 or RTSP/2.0 request line, including its CRLF.
+// RTSP matches an RTSP/1.0 or RTSP/2.0 request line, including its CRLF. The
+// request has a standard method and an absolute RTSP URI, or is "OPTIONS *".
 func RTSP() Matcher { return rtsp }
 
 // RTSPRequest is a request line. Host is normalized without the port.

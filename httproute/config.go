@@ -129,7 +129,9 @@ type Route struct {
 	// on as an ordinary request, and HTTP2-Settings is always removed, so
 	// that no upgrade to h2c carries requests past the routes. Extended
 	// CONNECT for WebSocket over HTTP/2 (RFC 8441) or HTTP/3 (RFC 9220)
-	// is routed by path and proxied as an HTTP/1.1 WebSocket upgrade.
+	// is routed by path and proxied as an HTTP/1.1 WebSocket upgrade; the
+	// server of net/http accepts it over HTTP/2 only in a program started with
+	// GODEBUG=http2xconnect=1.
 	// Unsupported extended CONNECT protocols receive 501. A route that
 	// disallows WebSocket answers 400.
 	Upgrades []string
@@ -162,7 +164,10 @@ type HTTPSRedirect struct {
 	Status int
 }
 
-// Proxy passes requests on to an upstream, as a reverse proxy.
+// Proxy passes requests on to an upstream, as a reverse proxy. Hop-by-hop
+// fields are removed, and so are the forwarding fields that the client sent,
+// Forwarded and X-Forwarded-For, -Host and -Proto: Route.RequestHeaders adds
+// them with values that can be trusted.
 type Proxy struct {
 	// Upstream names one of Config.Upstreams.
 	Upstream string
@@ -441,7 +446,7 @@ type Upstream struct {
 // later requests of the same upstream unless keep-alives are disabled, so
 // DialInfo describes the request that needed it. Return a *StatusError to
 // answer with a status of your choice, such as 503 when a backend is
-// offline.
+// offline; a timeout answers 504 and any other error 502.
 type DialFunc func(ctx context.Context, d DialInfo) (net.Conn, error)
 
 // DialInfo describes the request that needs a new backend connection.
@@ -482,7 +487,8 @@ func (e *StatusError) Unwrap() error { return e.Err }
 // BasicAuth requires HTTP Basic authentication (RFC 7617). Requests
 // without valid credentials get 401 Unauthorized with a challenge for
 // Realm. The Authorization field goes on to a backend; a request rule
-// "Authorization: ${unset}" removes it.
+// "Authorization: ${unset}" removes it. All Routers of the process together
+// hash at most as many passwords at once as GOMAXPROCS was at its start.
 type BasicAuth struct {
 	// Realm names the protected space; empty means "restricted".
 	Realm string

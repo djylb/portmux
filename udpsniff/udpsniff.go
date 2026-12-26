@@ -73,7 +73,8 @@ const (
 const MaxHello = 16 << 10
 
 // Hello assembles the TLS ClientHello from the Initial packets of a QUIC
-// client. Use one zero value per flow and bound the wait at the caller.
+// client. Use one zero value per flow, start with the datagram that Detect
+// classified, and bound the wait and the number of datagrams at the caller.
 // While incomplete it retains up to 16 KiB of handshake bytes, 2 KiB of
 // bitmaps, 128 page pointers, counters and one set of Initial keys.
 // Done retains only the name and encoded ALPN (together at most 16 KiB).

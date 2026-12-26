@@ -41,7 +41,7 @@ type Set struct {
 const indexMin = 8
 
 // NewSet compiles the patterns. It panics on a pattern that CheckPattern
-// refuses, such as "api-*.example.com", which older versions matched.
+// refuses, such as "api-*.example.com".
 func NewSet(patterns ...string) *Set {
 	for _, p := range patterns {
 		mustPattern(p)
