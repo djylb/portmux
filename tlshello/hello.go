@@ -110,6 +110,23 @@ func Parse(data []byte) (*Hello, error) {
 	return s.Scan(data)
 }
 
+// ParseHandshake reads the first ClientHello from a handshake stream without
+// TLS record headers, as carried by QUIC CRYPTO frames. It ignores trailing
+// bytes and returns the same errors as Parse.
+func ParseHandshake(data []byte) (*Hello, error) {
+	if len(data) != 0 && data[0] != handshakeTypeClientHello {
+		return nil, ErrInvalid
+	}
+	if len(data) < handshakeHeaderLen {
+		return nil, io.ErrUnexpectedEOF
+	}
+	n := handshakeHeaderLen + (int(data[1])<<16 | int(data[2])<<8 | int(data[3]))
+	if n > len(data) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return parseBody(data[handshakeHeaderLen:n])
+}
+
 // Scanner parses a ClientHello as its bytes arrive. It reassembles the first
 // handshake message from one or more handshake records; each call continues
 // where the previous one stopped and complete records are consumed once, so

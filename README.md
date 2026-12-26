@@ -22,12 +22,13 @@ go get github.com/djylb/portmux
 | `portmux`             | Mux, routes, entries, matchers, filters, delivered connections, text rules |
 | `portmux/hostmatch`   | `Set` and `Map` of host name patterns such as `*.example.com`              |
 | `portmux/ipmatch`     | `Set` of IP prefixes, for block lists and networks                         |
+| `portmux/udpsniff`    | UDP protocol detection and QUIC ClientHello reassembly                     |
 | `portmux/tlshello`    | TLS ClientHello parser                                                     |
 | `portmux/fingerprint` | JA4 and JA3 fingerprints of ClientHellos, and filters by them              |
 | `portmux/httproute`   | HTTP request routing: reverse proxy, redirects, header rules, error pages  |
 
 A program carries only the packages it imports: the tool packages work without
-a Mux, only `fingerprint` imports hash functions, and only `httproute` imports
+a Mux, `fingerprint` and `udpsniff` import hash functions, and only `httproute` imports
 `net/http` and `crypto/tls`.
 
 ### Migrate from `portmux/httphead`
@@ -922,6 +923,28 @@ Parsers return `io.ErrUnexpectedEOF` while the bytes are incomplete.
 `tlshello` reports invalid input with `ErrInvalid`. For HTTP,
 `httphead` distinguishes malformed input, unsupported versions and size
 limits with `ErrMalformed`, `ErrVersion` and `ErrTooLarge`.
+
+## UDP flows
+
+Pass the first client datagram to `udpsniff.Detect` for QUIC, WireGuard,
+DTLS, STUN, OpenVPN or DNS. It returns `Unknown` without enough evidence.
+For QUIC v1 and v2, feed one `Hello` per flow, starting with that same
+datagram. Bound the wait and the number of datagrams at the caller.
+
+```go
+if len(datagrams) > 0 && udpsniff.Detect(datagrams[0]) == udpsniff.QUIC {
+	var h udpsniff.Hello
+	for _, d := range datagrams {
+		state := h.Add(d)
+		if state == udpsniff.Done {
+			fmt.Println(h.ServerName(), h.ALPN())
+		}
+		if state != udpsniff.More {
+			break
+		}
+	}
+}
+```
 
 ## Limits
 

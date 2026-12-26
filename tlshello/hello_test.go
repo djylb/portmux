@@ -254,3 +254,20 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func TestParseHandshake(t *testing.T) {
+	data := testutil.ClientHelloBytes(t, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}})
+	msg := data[recordHeaderLen:]
+	for n := range msg {
+		if _, err := ParseHandshake(msg[:n]); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("prefix %d: %v", n, err)
+		}
+	}
+	h, err := ParseHandshake(append(msg, 0))
+	if err != nil || !slices.Equal(h.ALPN, []string{"h3"}) {
+		t.Fatalf("handshake = %v, %v", h, err)
+	}
+	if _, err := ParseHandshake(data); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("record header: %v", err)
+	}
+}
